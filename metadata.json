@@ -1,0 +1,6 @@
+{
+  "name": "Прототипика",
+  "description": "ИИ-сервис, который по текстовому описанию собирает кликабельные прототипы сайтов и приложений: экраны, компоненты, тексты и мобильную версию. Попробуйте бесплатно.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

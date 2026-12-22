@@ -1,0 +1,86 @@
+{
+  "entities": {
+    "Project": {
+      "title": "Project",
+      "description": "A generated website or interface prototype owned by a signed-in user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user who owns this project.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Display name of the project.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "prompt": {
+          "type": "string",
+          "description": "Original or latest user prompt describing the website.",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "engine": {
+          "type": "string",
+          "description": "Generation engine used for the current build.",
+          "enum": ["yandexgpt", "engine"]
+        },
+        "layout": {
+          "type": "string",
+          "description": "Site layout archetype.",
+          "enum": ["landing", "dashboard", "app", "shop"]
+        },
+        "slug": {
+          "type": "string",
+          "description": "Short domain-style label shown in the preview header.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "html": {
+          "type": "string",
+          "description": "Self-contained HTML document rendered inside a sandboxed preview iframe.",
+          "minLength": 1,
+          "maxLength": 200000
+        },
+        "screensCount": {
+          "type": "integer",
+          "description": "Number of sections or screens in the generated prototype."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the project was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the project was last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "prompt",
+        "engine",
+        "layout",
+        "slug",
+        "html",
+        "screensCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/projects/{projectId}": {
+      "schema": {
+        "$ref": "#/entities/Project"
+      },
+      "description": "User-owned generated website projects."
+    }
+  }
+}
