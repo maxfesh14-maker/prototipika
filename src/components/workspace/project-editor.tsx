@@ -371,6 +371,7 @@ export function ProjectEditor({
           currentSlug: slug,
           currentHtml: html,
           history: nextHistory
+            .slice(0, -1)
             .filter((m) => m.id !== 'welcome-new' && m.id !== 'welcome-existing')
             .slice(-6)
             .map((m) => ({ role: m.role, content: m.content })),
@@ -591,6 +592,16 @@ export function ProjectEditor({
           toast.error(`${ENGINE_LABEL[engine]} вернул ошибку (${result.status || 'сеть'})`);
         }
       }
+    } catch (error) {
+      setTestResult({
+        ok: false,
+        provider: engine === 'yandexgpt' || engine === 'ai' ? engine : 'engine',
+        status: 0,
+        latencyMs: Date.now() - startedAt,
+        endpoint: '/api/config-status',
+        error: error instanceof Error ? error.message : 'Нет ответа от сервера',
+      });
+      toast.error('Ошибка проверки сервера');
     } finally {
       setIsTesting(false);
     }
@@ -875,6 +886,14 @@ export function ProjectEditor({
                 <p className="mt-0.5 text-xs text-muted-foreground">
                   Если вы — проверенный разработчик — можете посмотреть лог!
                 </p>
+                <details className="mt-1.5 text-[11px] text-foreground/75">
+                  <summary className="cursor-pointer select-none text-destructive/90 hover:underline">
+                    Показать причину
+                  </summary>
+                  <p className="mt-1 break-words rounded-lg bg-black/30 p-2 font-mono text-[10px] leading-relaxed">
+                    {errorLog.message}
+                  </p>
+                </details>
               </div>
             </div>
             <div className="mt-3 flex flex-wrap gap-2">

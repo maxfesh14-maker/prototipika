@@ -513,16 +513,39 @@ export async function generateWithLocalGemma({
     ? `Ты дружелюбный русскоязычный ассистент-конструктор сайтов в приложении «Прототипика». Пользователь только что попросил изменить или создать сайт (формат: ${siteAttempt.layout}). Кратко (2–3 предложения) ответь по-русски, что именно ты сделал и предложи 1 идею для улучшения. Не пиши длинный HTML-код.`
     : `Ты дружелюбный русскоязычный ассистент в приложении «Прототипика» (мобильный конструктор сайтов). Отвечай кратко, по делу и на русском языке (2–4 предложения).`;
 
-  const chatMessages = [
-    { role: 'system', content: systemPrompt },
-    ...history.slice(-4).map((m) => ({
-      role: m.role,
-      content: m.content.slice(0, 400),
-    })),
-    { role: 'user', content: message.slice(0, 600) },
-  ];
+  // Gemma 3 Jinja chat_template strictly requires alternating user/assistant/user/assistant/...
+  // and must start with 'user' and end with 'user'.
+  const normalized: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+  for (const item of history.slice(-6)) {
+    const content = item.content.trim().slice(0, 400);
+    if (!content) continue;
+    if (normalized.length === 0 && item.role !== 'user') continue;
+    const prev = normalized[normalized.length - 1];
+    if (prev && prev.role === item.role) {
+      prev.content = `${prev.content}\n${content}`.slice(0, 600);
+    } else {
+      normalized.push({ role: item.role, content });
+    }
+  }
 
-  const output = await activeRuntime.generator(chatMessages, {
+  const currentUserText = message.trim().slice(0, 600);
+  const last = normalized[normalized.length - 1];
+  if (last && last.role === 'user') {
+    // Avoid duplicating the current prompt if caller already included it in history
+    last.content = currentUserText;
+  } else {
+    normalized.push({ role: 'user', content: currentUserText });
+  }
+
+  // Embed system prompt into the first user message (supported universally across Gemma 3 ONNX templates)
+  if (normalized.length > 0 && normalized[0].role === 'user') {
+    normalized[0] = {
+      role: 'user',
+      content: `${systemPrompt}\n\n${normalized[0].content}`,
+    };
+  }
+
+  const output = await activeRuntime.generator(normalized, {
     max_new_tokens: wantsSiteChange ? Math.min(220, spec.maxNewTokens) : spec.maxNewTokens,
     do_sample: true,
     temperature: 0.7,
