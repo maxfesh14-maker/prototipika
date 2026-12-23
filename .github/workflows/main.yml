@@ -1,4 +1,4 @@
-name: CI/CD & Android APK
+name: CI & Android APK
 
 on:
   push:
@@ -36,38 +36,6 @@ jobs:
 
       - name: Build web & server
         run: bun run build
-
-  deploy-fly:
-    name: Deploy to Fly.io
-    needs: check
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Check FLY_API_TOKEN secret
-        id: fly_secret
-        env:
-          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-        run: |
-          if [ -z "$FLY_API_TOKEN" ]; then
-            echo "configured=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::FLY_API_TOKEN secret is not set — skipping Fly.io deploy."
-          else
-            echo "configured=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Setup flyctl
-        if: steps.fly_secret.outputs.configured == 'true'
-        uses: superfly/flyctl-actions/setup-flyctl@master
-
-      - name: Deploy app to Fly.io
-        if: steps.fly_secret.outputs.configured == 'true'
-        env:
-          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-        run: flyctl deploy --remote-only
 
   build-android-apk:
     name: Build Android APK
