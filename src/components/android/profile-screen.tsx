@@ -10,10 +10,13 @@ import {
   Moon,
   Package,
   Smartphone,
+  Sparkles,
   Vibrate,
   Wrench,
   XCircle,
 } from 'lucide-react';
+import { GemmaSheet } from './gemma-sheet';
+import { getCachedGemmaModels, getLoadedGemmaModel } from '@/lib/local-gemma';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/components/auth-dialog';
@@ -68,6 +71,10 @@ export function ProfileScreen({
 }) {
   const { user, openAuth, signOutUser } = useAuth();
   const [testing, setTesting] = useState(false);
+  const [gemmaOpen, setGemmaOpen] = useState(false);
+  const [, setGemmaTick] = useState(0);
+  const gemmaLoaded = Boolean(getLoadedGemmaModel());
+  const gemmaCachedCount = getCachedGemmaModels().length;
   const [diag, setDiag] = useState<{
     ok: boolean;
     latencyMs: number;
@@ -387,6 +394,42 @@ export function ProfileScreen({
         </div>
       </section>
 
+      {/* Local Gemma Model */}
+      <section className="space-y-2">
+        <h3 className="px-1 text-sm font-semibold text-muted-foreground">
+          Локальная ИИ Gemma
+        </h3>
+        <button
+          type="button"
+          onClick={() => {
+            triggerHaptic(10, prefs.haptics);
+            setGemmaOpen(true);
+          }}
+          className="m3-press flex min-h-[68px] w-full items-center justify-between gap-3 rounded-[24px] border border-border bg-surface-container px-4 py-3.5 text-left hover:border-acid/45"
+        >
+          <div className="flex min-w-0 items-center gap-3.5">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-acid/15 text-acid">
+              <Sparkles className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[15px] font-medium text-foreground">
+                Gemma 3 на устройстве
+              </div>
+              <div className="text-xs text-muted-foreground">
+                {gemmaLoaded
+                  ? 'Загружена и активна'
+                  : gemmaCachedCount > 0
+                    ? 'Скачана в кэш браузера'
+                    : 'Проверить устройство и скачать (273–763 МБ)'}
+              </div>
+            </div>
+          </div>
+          <span className="shrink-0 rounded-full bg-surface-high px-3 py-1.5 text-xs font-medium text-acid">
+            {gemmaLoaded ? 'Открыть' : 'Проверить'}
+          </span>
+        </button>
+      </section>
+
       {/* Diagnostics */}
       <section className="space-y-2">
         <h3 className="px-1 text-sm font-semibold text-muted-foreground">
@@ -398,6 +441,9 @@ export function ProfileScreen({
               <div className="font-medium text-foreground">Состояние режимов</div>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                 <span>Движок: работает</span>
+                <span>
+                  Gemma: {gemmaLoaded ? 'активна' : gemmaCachedCount > 0 ? 'в кэше' : 'не скачана'}
+                </span>
                 <span className="inline-flex items-center gap-1 text-amber-300/90">
                   <Wrench className="h-3 w-3" />
                   ИИ: {configStatus.maintenance?.ai ? 'техработы' : 'доступен'}
@@ -464,6 +510,18 @@ export function ProfileScreen({
           </Accordion>
         </div>
       </section>
+
+      <GemmaSheet
+        open={gemmaOpen}
+        onClose={() => {
+          setGemmaOpen(false);
+          setGemmaTick((v) => v + 1);
+        }}
+        onReady={() => {
+          setGemmaTick((v) => v + 1);
+        }}
+        hapticsEnabled={prefs.haptics}
+      />
     </div>
   );
 }

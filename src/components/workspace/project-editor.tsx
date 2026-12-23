@@ -38,6 +38,12 @@ import {
   type ProjectRecord,
 } from '@/lib/projects';
 import { BottomSheet } from '@/components/android/bottom-sheet';
+import { GemmaSheet } from '@/components/android/gemma-sheet';
+import {
+  generateWithLocalGemma,
+  getCachedGemmaModels,
+  getLoadedGemmaModel,
+} from '@/lib/local-gemma';
 import { triggerHaptic } from '@/lib/android-settings';
 import {
   fetchConfigStatus,
@@ -59,6 +65,7 @@ const ENGINE_LABEL: Record<EngineType, string> = {
   ai: 'ИИ-студия',
   yandexgpt: 'YandexGPT',
   engine: 'Движок',
+  gemma: 'Gemma',
 };
 
 interface DiagnosticLogPayload {
@@ -184,6 +191,9 @@ export function ProjectEditor({
   const [mobileTab, setMobileTab] = useState<MobileTab>('chat');
   const [previewHasUpdate, setPreviewHasUpdate] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [gemmaSheetOpen, setGemmaSheetOpen] = useState(false);
+  const [gemmaReady, setGemmaReady] = useState(() => Boolean(getLoadedGemmaModel()));
+  const [gemmaCached, setGemmaCached] = useState(() => getCachedGemmaModels().length > 0);
 
   const [messages, setMessages] = useState<LocalChatMessage[]>(() => {
     if (initialProject) {
@@ -352,6 +362,23 @@ export function ProjectEditor({
         nextSuggestions = res.didUpdateSite
           ? ['Сделай светлее', 'Добавь отзывы', 'Добавь контакты']
           : ['Собери лендинг', 'Сделай магазин', 'Собери дашборд'];
+      } else if (targetEngine === 'gemma') {
+        const res = await generateWithLocalGemma({
+          message: text,
+          currentPrompt: effectivePrompt,
+          currentLayout: activeLayout,
+          currentTitle: title,
+          currentSlug: slug,
+          currentHtml: html,
+          history: nextHistory
+            .filter((m) => m.id !== 'welcome-new' && m.id !== 'welcome-existing')
+            .slice(-6)
+            .map((m) => ({ role: m.role, content: m.content })),
+        });
+        assistantReply = res.reply;
+        nextSite = res.updatedSite;
+        nextSuggestions = res.suggestions;
+        setLayout(res.layout);
       } else {
         await new Promise((resolve) => setTimeout(resolve, 360));
         const res = converseWithBuiltinEngine({
@@ -540,6 +567,10 @@ export function ProjectEditor({
     setTestResult(null);
     const startedAt = Date.now();
     try {
+      if (engine === 'gemma') {
+        setGemmaSheetOpen(true);
+        return;
+      }
       if (engine === 'engine') {
         await fetchConfigStatus();
         setTestResult({
@@ -590,7 +621,7 @@ export function ProjectEditor({
     <div className="flex h-full min-h-0 flex-col bg-background lg:rounded-[24px] lg:border lg:border-border lg:bg-surface-container">
       {/* Compact Engine Row (Desktop & Mobile) */}
       <div className="shrink-0 space-y-2 border-b border-border px-3 py-2.5">
-        <div className="grid grid-cols-3 gap-1.5">
+        <div className="grid grid-cols-4 gap-1">
           <button
             type="button"
             disabled={aiMaintenance}
@@ -598,7 +629,7 @@ export function ProjectEditor({
               if (!aiMaintenance) setEngine('ai');
             }}
             className={cn(
-              'm3-press flex min-h-[42px] flex-col items-center justify-center rounded-xl border px-2 py-1 text-xs font-medium',
+              'm3-press flex min-h-[42px] flex-col items-center justify-center rounded-xl border px-1 py-1 text-[11px] font-medium',
               aiMaintenance
                 ? 'cursor-not-allowed border-amber-400/20 bg-amber-400/[0.04] text-muted-foreground'
                 : engine === 'ai'
@@ -606,17 +637,17 @@ export function ProjectEditor({
                   : 'border-border bg-background/50 text-muted-foreground',
             )}
           >
-            <span className="inline-flex items-center gap-1">
+            <span className="inline-flex items-center gap-1 whitespace-nowrap">
               {aiMaintenance ? (
-                <Wrench className="h-3 w-3 text-amber-400" />
+                <Wrench className="h-3 w-3 shrink-0 text-amber-400" />
               ) : (
-                <Sparkles className="h-3 w-3 text-acid" />
+                <Sparkles className="h-3 w-3 shrink-0 text-acid" />
               )}
               ИИ
             </span>
             {aiMaintenance && (
-              <span className="text-[10px] leading-tight text-amber-300/85">
-                Техработы
+              <span className="text-[9px] leading-tight text-amber-300/85">
+                Ремонт
               </span>
             )}
           </button>
@@ -628,18 +659,55 @@ export function ProjectEditor({
               setEngine('engine');
             }}
             className={cn(
-              'm3-press flex min-h-[42px] flex-col items-center justify-center rounded-xl border px-2 py-1 text-xs font-medium',
+              'm3-press flex min-h-[42px] flex-col items-center justify-center rounded-xl border px-1 py-1 text-[11px] font-medium',
               engine === 'engine'
                 ? 'border-acid bg-acid/12 text-foreground'
                 : 'border-border bg-background/50 text-muted-foreground',
             )}
           >
-            <span className="inline-flex items-center gap-1">
-              <Cpu className="h-3.5 w-3.5 text-acid" />
+            <span className="inline-flex items-center gap-1 whitespace-nowrap">
+              <Cpu className="h-3 w-3 shrink-0 text-acid" />
               Движок
             </span>
-            <span className="text-[10px] leading-tight text-acid/90">
-              Работает
+            <span className="text-[9px] leading-tight text-acid/90">
+              Готов
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic(8, hapticsEnabled);
+              if (getLoadedGemmaModel()) {
+                setGemmaReady(true);
+                setEngine('gemma');
+              } else {
+                setGemmaSheetOpen(true);
+              }
+            }}
+            className={cn(
+              'm3-press flex min-h-[42px] flex-col items-center justify-center rounded-xl border px-1 py-1 text-[11px] font-medium',
+              engine === 'gemma'
+                ? 'border-acid bg-acid/12 text-foreground'
+                : 'border-border bg-background/50 text-muted-foreground hover:text-foreground',
+            )}
+          >
+            <span className="inline-flex items-center gap-1 whitespace-nowrap">
+              <Sparkles
+                className={cn(
+                  'h-3 w-3 shrink-0',
+                  gemmaReady || engine === 'gemma' ? 'text-acid' : 'text-muted-foreground',
+                )}
+              />
+              Gemma
+            </span>
+            <span
+              className={cn(
+                'text-[9px] leading-tight',
+                gemmaReady ? 'text-acid/90' : 'text-muted-foreground',
+              )}
+            >
+              {gemmaReady ? 'Активна' : gemmaCached ? 'В кэше' : 'Скачать'}
             </span>
           </button>
 
@@ -650,7 +718,7 @@ export function ProjectEditor({
               if (!yandexMaintenance) setEngine('yandexgpt');
             }}
             className={cn(
-              'm3-press flex min-h-[42px] flex-col items-center justify-center rounded-xl border px-2 py-1 text-xs font-medium',
+              'm3-press flex min-h-[42px] flex-col items-center justify-center rounded-xl border px-1 py-1 text-[11px] font-medium',
               yandexMaintenance
                 ? 'cursor-not-allowed border-amber-400/20 bg-amber-400/[0.04] text-muted-foreground'
                 : engine === 'yandexgpt'
@@ -658,17 +726,17 @@ export function ProjectEditor({
                   : 'border-border bg-background/50 text-muted-foreground',
             )}
           >
-            <span className="inline-flex items-center gap-1">
+            <span className="inline-flex items-center gap-1 whitespace-nowrap">
               {yandexMaintenance ? (
-                <Wrench className="h-3 w-3 text-amber-400" />
+                <Wrench className="h-3 w-3 shrink-0 text-amber-400" />
               ) : (
-                <Globe className="h-3 w-3 text-acid" />
+                <Globe className="h-3 w-3 shrink-0 text-acid" />
               )}
               Yandex
             </span>
             {yandexMaintenance && (
-              <span className="text-[10px] leading-tight text-amber-300/85">
-                Техработы
+              <span className="text-[9px] leading-tight text-amber-300/85">
+                Ремонт
               </span>
             )}
           </button>
@@ -1161,6 +1229,18 @@ export function ProjectEditor({
               type="button"
               onClick={() => {
                 setSettingsOpen(false);
+                setGemmaSheetOpen(true);
+              }}
+              className="m3-press flex min-h-[52px] w-full items-center gap-3 rounded-2xl px-3.5 text-left text-[15px] font-medium text-foreground hover:bg-white/[0.06]"
+            >
+              <Sparkles className="h-5 w-5 text-acid" />
+              Локальная ИИ Gemma (проверка / загрузка)
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setSettingsOpen(false);
                 void handleTestServer();
               }}
               disabled={isTesting}
@@ -1204,6 +1284,22 @@ export function ProjectEditor({
           </div>
         </div>
       </BottomSheet>
+
+      <GemmaSheet
+        open={gemmaSheetOpen}
+        onClose={() => {
+          setGemmaSheetOpen(false);
+          setGemmaReady(Boolean(getLoadedGemmaModel()));
+          setGemmaCached(getCachedGemmaModels().length > 0);
+        }}
+        hapticsEnabled={hapticsEnabled}
+        onReady={() => {
+          setGemmaReady(true);
+          setGemmaCached(true);
+          setEngine('gemma');
+          setGemmaSheetOpen(false);
+        }}
+      />
     </div>
   );
 }
