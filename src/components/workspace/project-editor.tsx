@@ -43,7 +43,9 @@ import {
   generateWithLocalGemma,
   getCachedGemmaModels,
   getLoadedGemmaModel,
+  syncCachedGemmaModels,
 } from '@/lib/local-gemma';
+import { copyTextToClipboard, formatCloudError } from '@/lib/clipboard';
 import { triggerHaptic } from '@/lib/android-settings';
 import {
   fetchConfigStatus,
@@ -129,16 +131,21 @@ function downloadDiagnosticLog(payload: DiagnosticLogPayload) {
     'Примечание: ключи доступа и токены в лог не включаются.',
   ].filter((line): line is string => line !== null);
 
-  const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const stamp = payload.timestamp.replace(/[:.]/g, '-');
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `prototypika-error-${stamp}.log`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
+  try {
+    const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const stamp = payload.timestamp.replace(/[:.]/g, '-');
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `prototypika-error-${stamp}.log`;
+    a.rel = 'noopener';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch {
+    toast.error('Не удалось сохранить файл лога на этом устройстве');
+  }
 }
 
 function makeTempId(): string {
@@ -240,6 +247,10 @@ export function ProjectEditor({
 
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const autoRanRef = useRef(false);
+
+  useEffect(() => {
+    void syncCachedGemmaModels().then((list) => setGemmaCached(list.length > 0));
+  }, []);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -432,37 +443,49 @@ export function ProjectEditor({
           };
 
           let activeProjectId = projectId;
-          if (activeProjectId) {
-            await updateProjectRecord(activeProjectId, payload);
-            setDirty(false);
-            toast.success('Сайт обновлён');
-          } else {
-            activeProjectId = await createProjectRecord(uid, payload);
-            setProjectId(activeProjectId);
-            setDirty(false);
-            onSaved(activeProjectId);
-            toast.success('Сайт создан и сохранён');
+          let cloudSaved = false;
+          try {
+            if (activeProjectId) {
+              await updateProjectRecord(activeProjectId, payload);
+              setDirty(false);
+              cloudSaved = true;
+              toast.success('Сайт обновлён');
+            } else {
+              activeProjectId = await createProjectRecord(uid, payload);
+              setProjectId(activeProjectId);
+              setDirty(false);
+              cloudSaved = true;
+              onSaved(activeProjectId);
+              toast.success('Сайт создан и сохранён');
+            }
+          } catch (saveError) {
+            setDirty(true);
+            toast.warning('Макет готов локально, но не сохранён в облако', {
+              description: formatCloudError(saveError),
+            });
           }
 
-          const toPersist = fullMsgs.filter(
-            (m) =>
-              !m.persisted &&
-              m.id !== 'welcome-new' &&
-              m.id !== 'welcome-existing',
-          );
-          for (const msg of toPersist) {
-            try {
-              await appendProjectMessage(activeProjectId, uid, {
-                role: msg.role,
-                content: msg.content,
-                engine: msg.engine,
-                didUpdateSite: msg.didUpdateSite,
-              });
-            } catch {
-              // Keep UI responsive
+          if (cloudSaved && activeProjectId) {
+            const toPersist = fullMsgs.filter(
+              (m) =>
+                !m.persisted &&
+                m.id !== 'welcome-new' &&
+                m.id !== 'welcome-existing',
+            );
+            for (const msg of toPersist) {
+              try {
+                await appendProjectMessage(activeProjectId, uid, {
+                  role: msg.role,
+                  content: msg.content,
+                  engine: msg.engine,
+                  didUpdateSite: msg.didUpdateSite,
+                });
+              } catch {
+                // Keep UI responsive
+              }
             }
+            setMessages((prev) => prev.map((m) => ({ ...m, persisted: true })));
           }
-          setMessages((prev) => prev.map((m) => ({ ...m, persisted: true })));
         } else {
           setDirty(true);
           toast.success('Макет обновлён (откройте вкладку «Превью»)');
@@ -493,7 +516,7 @@ export function ProjectEditor({
         }
       }
     } catch (error) {
-      const err = error as Error & { code?: string; status?: number };
+      const err = error as Error & { code?: string; status?: number; detail?: string };
       setLastFailedInput(text);
       setErrorLog({
         action: 'generate',
@@ -503,6 +526,7 @@ export function ProjectEditor({
         status: err.status,
         code: err.code,
         message: err.message || 'Не удалось получить ответ.',
+        detail: err.detail && err.detail !== err.message ? err.detail : undefined,
       });
     } finally {
       setIsGenerating(false);
@@ -555,7 +579,7 @@ export function ProjectEditor({
       toast.success('Сохранено в облако');
     } catch (error) {
       toast.error('Не удалось сохранить проект', {
-        description: error instanceof Error ? error.message : 'Попробуйте снова',
+        description: formatCloudError(error),
       });
     } finally {
       setIsSaving(false);
@@ -572,7 +596,23 @@ export function ProjectEditor({
         setGemmaSheetOpen(true);
         return;
       }
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        setTestResult({
+          ok: false,
+          provider: engine,
+          status: 0,
+          latencyMs: 0,
+          endpoint: '/api/config-status',
+          error: 'Нет подключения к интернету. Встроенный движок работает локально.',
+        });
+        toast.error('Устройство офлайн');
+        return;
+      }
       if (engine === 'engine') {
+        const res = await fetch('/api/config-status');
+        if (!res.ok) {
+          throw new Error(`Сервер вернул статус ${res.status}`);
+        }
         await fetchConfigStatus();
         setTestResult({
           ok: true,
@@ -609,12 +649,12 @@ export function ProjectEditor({
 
   const handleCopyCode = async () => {
     if (!html) return;
-    try {
-      await navigator.clipboard.writeText(html);
+    const ok = await copyTextToClipboard(html);
+    if (ok) {
       setCopiedCode(true);
       toast.success('HTML-код скопирован');
       setTimeout(() => setCopiedCode(false), 1800);
-    } catch {
+    } else {
       toast.error('Не удалось скопировать код');
     }
   };
@@ -892,6 +932,7 @@ export function ProjectEditor({
                   </summary>
                   <p className="mt-1 break-words rounded-lg bg-black/30 p-2 font-mono text-[10px] leading-relaxed">
                     {errorLog.message}
+                    {errorLog.detail ? `\n${errorLog.detail}` : ''}
                   </p>
                 </details>
               </div>
@@ -1165,8 +1206,9 @@ export function ProjectEditor({
                       <button
                         type="button"
                         onClick={() => {
-                          downloadHtmlFile(title || 'Проект', html);
-                          toast.success('HTML-файл скачан');
+                          const ok = downloadHtmlFile(title || 'Проект', html);
+                          if (ok) toast.success('HTML-файл скачан');
+                          else toast.error('Не удалось скачать HTML-файл');
                         }}
                         className="m3-press inline-flex h-9 items-center gap-1.5 rounded-xl bg-surface-high px-3 text-xs font-medium text-foreground"
                       >
@@ -1289,8 +1331,9 @@ export function ProjectEditor({
                 <button
                   type="button"
                   onClick={() => {
-                    downloadHtmlFile(title || 'Проект', html);
-                    toast.success('HTML-файл скачан');
+                    const ok = downloadHtmlFile(title || 'Проект', html);
+                    if (ok) toast.success('HTML-файл скачан');
+                    else toast.error('Не удалось скачать HTML-файл');
                     setSettingsOpen(false);
                   }}
                   className="m3-press flex min-h-[52px] w-full items-center gap-3 rounded-2xl px-3.5 text-left text-[15px] font-medium text-foreground hover:bg-white/[0.06]"
@@ -1309,7 +1352,7 @@ export function ProjectEditor({
         onClose={() => {
           setGemmaSheetOpen(false);
           setGemmaReady(Boolean(getLoadedGemmaModel()));
-          setGemmaCached(getCachedGemmaModels().length > 0);
+          void syncCachedGemmaModels().then((list) => setGemmaCached(list.length > 0));
         }}
         hapticsEnabled={hapticsEnabled}
         onReady={() => {

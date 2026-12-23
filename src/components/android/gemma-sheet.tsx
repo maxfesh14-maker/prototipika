@@ -16,13 +16,20 @@ import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { BottomSheet } from './bottom-sheet';
 import {
+  cancelPendingGemmaLoad,
   checkGemmaDeviceCompatibility,
   clearGemmaCache,
+  didWebGpuLoseDevicePreviously,
   downloadAndLoadGemma,
+  formatGemmaError,
   GEMMA_MODELS,
   getCachedGemmaModels,
+  getGemmaBackendPreference,
   getLoadedGemmaBackend,
   getLoadedGemmaModel,
+  setGemmaBackendPreference,
+  syncCachedGemmaModels,
+  type GemmaBackendPreference,
   type GemmaDeviceReport,
   type GemmaDownloadProgress,
   type GemmaModelKey,
@@ -49,9 +56,16 @@ export function GemmaSheet({
   const [checking, setChecking] = useState(false);
   const [report, setReport] = useState<GemmaDeviceReport | null>(null);
   const [selectedModel, setSelectedModel] = useState<GemmaModelKey>('gemma-3-270m');
+  const [backendPref, setBackendPref] = useState<GemmaBackendPreference>(() =>
+    getGemmaBackendPreference(),
+  );
+  const [gpuLostBefore, setGpuLostBefore] = useState(() =>
+    didWebGpuLoseDevicePreviously(),
+  );
   const [downloading, setDownloading] = useState(false);
   const [progress, setProgress] = useState<GemmaDownloadProgress | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [downloadErrorDetail, setDownloadErrorDetail] = useState<string | null>(null);
   const [loadedModel, setLoadedModel] = useState<GemmaModelKey | null>(() =>
     getLoadedGemmaModel(),
   );
@@ -65,10 +79,13 @@ export function GemmaSheet({
   const runCheck = async () => {
     setChecking(true);
     setDownloadError(null);
+    setDownloadErrorDetail(null);
     try {
       const next = await checkGemmaDeviceCompatibility();
       setReport(next);
       setSelectedModel(next.recommendedModel);
+    } catch {
+      setDownloadError('Не удалось выполнить проверку характеристик устройства.');
     } finally {
       setChecking(false);
     }
@@ -82,15 +99,30 @@ export function GemmaSheet({
       setLoadedModel(getLoadedGemmaModel());
       setLoadedBackend(getLoadedGemmaBackend());
       setCachedModels(getCachedGemmaModels());
+      setBackendPref(getGemmaBackendPreference());
+      setGpuLostBefore(didWebGpuLoseDevicePreviously());
+      void syncCachedGemmaModels().then((verified) => {
+        setCachedModels(verified);
+      });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
+
+  const handleClose = () => {
+    if (downloading) {
+      cancelPendingGemmaLoad();
+      setDownloading(false);
+      setProgress(null);
+    }
+    onClose();
+  };
 
   const handleDownload = async () => {
     if (!report || downloading) return;
     triggerHaptic(12, hapticsEnabled);
     setDownloading(true);
     setDownloadError(null);
+    setDownloadErrorDetail(null);
     setProgress({
       status: 'initiating',
       percent: 1,
@@ -98,20 +130,27 @@ export function GemmaSheet({
     });
 
     try {
-      const rt = await downloadAndLoadGemma(selectedModel, report, (p) => {
-        setProgress(p);
-      });
+      const rt = await downloadAndLoadGemma(
+        selectedModel,
+        report,
+        (p) => {
+          setProgress(p);
+        },
+        backendPref,
+      );
       setLoadedModel(rt.modelKey);
       setLoadedBackend(rt.backend);
-      setCachedModels(getCachedGemmaModels());
-      toast.success('Локальная Gemma готова к работе');
+      const verified = await syncCachedGemmaModels();
+      setCachedModels(verified);
+      setGpuLostBefore(didWebGpuLoseDevicePreviously());
+      toast.success(`Локальная Gemma готова (${rt.backend.toUpperCase()})`);
       onReady?.(rt.modelKey);
     } catch (error) {
-      const msg =
-        error instanceof Error
-          ? error.message
-          : 'Не удалось загрузить или запустить модель.';
-      setDownloadError(msg);
+      const formatted = formatGemmaError(error);
+      setDownloadError(formatted.message);
+      setDownloadErrorDetail(
+        formatted.detail && formatted.detail !== formatted.message ? formatted.detail : null,
+      );
       setProgress(null);
       toast.error('Ошибка запуска Gemma');
     } finally {
@@ -126,16 +165,66 @@ export function GemmaSheet({
     setLoadedBackend(null);
     setCachedModels([]);
     setProgress(null);
+    setDownloadError(null);
+    setDownloadErrorDetail(null);
+    setGpuLostBefore(false);
     toast.success('Кэш Gemma удалён с устройства');
   };
 
+  const handleResetAndRetry = async () => {
+    triggerHaptic(12, hapticsEnabled);
+    await clearGemmaCache();
+    setLoadedModel(null);
+    setLoadedBackend(null);
+    setCachedModels([]);
+    setGpuLostBefore(false);
+    setBackendPref('wasm');
+    setGemmaBackendPreference('wasm');
+    setDownloadError(null);
+    setDownloadErrorDetail(null);
+    if (report) {
+      setDownloading(true);
+      setProgress({
+        status: 'initiating',
+        percent: 1,
+        message: 'Повторная загрузка в стабильном режиме CPU (WASM)…',
+      });
+      try {
+        const rt = await downloadAndLoadGemma(
+          'gemma-3-270m',
+          report,
+          (p) => setProgress(p),
+          'wasm',
+        );
+        setSelectedModel(rt.modelKey);
+        setLoadedModel(rt.modelKey);
+        setLoadedBackend(rt.backend);
+        const verified = await syncCachedGemmaModels();
+        setCachedModels(verified);
+        toast.success(`Локальная Gemma готова (${rt.backend.toUpperCase()})`);
+        onReady?.(rt.modelKey);
+      } catch (error) {
+        const formatted = formatGemmaError(error);
+        setDownloadError(formatted.message);
+        setDownloadErrorDetail(
+          formatted.detail && formatted.detail !== formatted.message ? formatted.detail : null,
+        );
+        setProgress(null);
+      } finally {
+        setDownloading(false);
+      }
+    }
+  };
+
   const isSelectedCached = cachedModels.includes(selectedModel);
-  const isSelectedLoaded = loadedModel === selectedModel;
+  const isSelectedLoaded =
+    loadedModel === selectedModel &&
+    (backendPref === 'auto' || backendPref === loadedBackend);
 
   return (
     <BottomSheet
       open={open}
-      onClose={onClose}
+      onClose={handleClose}
       title="Локальная ИИ Gemma"
       description="Запуск прямо в браузере на этом устройстве без облачных ключей"
     >
@@ -284,6 +373,50 @@ export function GemmaSheet({
           </div>
         </div>
 
+        {/* Execution Backend Toggle */}
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-muted-foreground">Режим запуска</span>
+            {gpuLostBefore && (
+              <span className="text-[11px] text-amber-300/90">
+                WebGPU сбоил — лучше CPU
+              </span>
+            )}
+          </div>
+          <div className="grid grid-cols-3 gap-1.5 rounded-2xl border border-border bg-background/50 p-1">
+            {(
+              [
+                { id: 'auto', label: 'Авто' },
+                { id: 'webgpu', label: 'WebGPU' },
+                { id: 'wasm', label: 'CPU (WASM)' },
+              ] as const
+            ).map((opt) => {
+              const active = backendPref === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  disabled={downloading}
+                  onClick={() => {
+                    triggerHaptic(8, hapticsEnabled);
+                    setBackendPref(opt.id);
+                    setGemmaBackendPreference(opt.id);
+                    if (opt.id === 'webgpu') setGpuLostBefore(false);
+                  }}
+                  className={cn(
+                    'm3-press h-9 rounded-xl text-xs font-medium',
+                    active
+                      ? 'bg-primary text-primary-foreground'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         {/* Download Progress */}
         {downloading && progress && (
           <div className="space-y-2 rounded-2xl border border-acid/30 bg-acid/[0.06] p-3.5">
@@ -310,14 +443,32 @@ export function GemmaSheet({
 
         {/* Error Box */}
         {downloadError && (
-          <div className="rounded-2xl border border-destructive/40 bg-destructive/10 p-3 text-xs leading-relaxed text-destructive">
+          <div className="rounded-2xl border border-destructive/40 bg-destructive/10 p-3.5 text-xs leading-relaxed text-destructive">
             <p className="font-semibold text-foreground">
               Ай-ой! Не удалось запустить локальную Gemma
             </p>
-            <p className="mt-1 break-words text-foreground/80">{downloadError}</p>
-            <p className="mt-1.5 text-[11px] text-muted-foreground">
-              Проверьте интернет (для первой загрузки) или выберите встроенный «Движок».
-            </p>
+            <p className="mt-1 break-words text-foreground/85">{downloadError}</p>
+            {downloadErrorDetail && (
+              <details className="mt-2 text-[11px] text-foreground/75">
+                <summary className="cursor-pointer select-none text-destructive/90 hover:underline">
+                  Показать техническую причину
+                </summary>
+                <p className="mt-1 break-words rounded-lg bg-black/30 p-2 font-mono text-[10px] leading-relaxed">
+                  {downloadErrorDetail}
+                </p>
+              </details>
+            )}
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={downloading || !report || report.verdict === 'unsupported'}
+                onClick={() => void handleResetAndRetry()}
+                className="m3-press inline-flex h-9 items-center gap-1.5 rounded-xl bg-surface-high px-3 text-[11px] font-semibold text-foreground disabled:opacity-45"
+              >
+                <RefreshCw className="h-3.5 w-3.5 text-acid" />
+                Сбросить кэш и повторить (CPU)
+              </button>
+            </div>
           </div>
         )}
 

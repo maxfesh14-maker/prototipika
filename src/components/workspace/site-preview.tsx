@@ -14,6 +14,7 @@ import {
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { downloadHtmlFile } from '@/lib/site-engine';
+import { copyTextToClipboard } from '@/lib/clipboard';
 import { AutoScaledFrame } from '@/components/android/auto-scaled-frame';
 
 type ViewportMode = 'fit' | 'desktop' | 'tablet' | 'mobile';
@@ -40,19 +41,23 @@ export function SitePreview({
   const [fullscreen, setFullscreen] = useState(false);
 
   const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(html);
+    const ok = await copyTextToClipboard(html);
+    if (ok) {
       setCopied(true);
       toast.success('HTML-код скопирован');
       setTimeout(() => setCopied(false), 1800);
-    } catch {
+    } else {
       toast.error('Не удалось скопировать код');
     }
   };
 
   const handleDownload = () => {
-    downloadHtmlFile(title, html);
-    toast.success('Файл скачан', { description: `${title}.html` });
+    const ok = downloadHtmlFile(title, html);
+    if (ok) {
+      toast.success('Файл скачан', { description: `${title}.html` });
+    } else {
+      toast.error('Не удалось скачать файл на этом устройстве');
+    }
   };
 
   const widthClass =

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Activity,
   CheckCircle2,
@@ -16,7 +16,11 @@ import {
   XCircle,
 } from 'lucide-react';
 import { GemmaSheet } from './gemma-sheet';
-import { getCachedGemmaModels, getLoadedGemmaModel } from '@/lib/local-gemma';
+import {
+  getCachedGemmaModels,
+  getLoadedGemmaModel,
+  syncCachedGemmaModels,
+} from '@/lib/local-gemma';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/components/auth-dialog';
@@ -73,13 +77,19 @@ export function ProfileScreen({
   const [testing, setTesting] = useState(false);
   const [gemmaOpen, setGemmaOpen] = useState(false);
   const [, setGemmaTick] = useState(0);
+  const [gemmaCachedCount, setGemmaCachedCount] = useState(
+    () => getCachedGemmaModels().length,
+  );
   const gemmaLoaded = Boolean(getLoadedGemmaModel());
-  const gemmaCachedCount = getCachedGemmaModels().length;
   const [diag, setDiag] = useState<{
     ok: boolean;
     latencyMs: number;
     message: string;
   } | null>(null);
+
+  useEffect(() => {
+    void syncCachedGemmaModels().then((list) => setGemmaCachedCount(list.length));
+  }, []);
 
   const runServerCheck = async () => {
     triggerHaptic(10, prefs.haptics);
@@ -87,6 +97,19 @@ export function ProfileScreen({
     setDiag(null);
     const start = Date.now();
     try {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        setDiag({
+          ok: false,
+          latencyMs: 0,
+          message: 'Нет подключения к интернету. Встроенный движок продолжает работать локально.',
+        });
+        toast.error('Устройство офлайн');
+        return;
+      }
+      const res = await fetch('/api/config-status');
+      if (!res.ok) {
+        throw new Error(`Сервер вернул статус ${res.status}`);
+      }
       const status = await fetchConfigStatus();
       onRefreshConfig(status);
       setDiag({
@@ -516,9 +539,11 @@ export function ProfileScreen({
         onClose={() => {
           setGemmaOpen(false);
           setGemmaTick((v) => v + 1);
+          void syncCachedGemmaModels().then((list) => setGemmaCachedCount(list.length));
         }}
         onReady={() => {
           setGemmaTick((v) => v + 1);
+          void syncCachedGemmaModels().then((list) => setGemmaCachedCount(list.length));
         }}
         hapticsEnabled={prefs.haptics}
       />

@@ -111,6 +111,18 @@ export function AuthProvider({
         setAuthError('Окно входа закрыто. Попробуйте ещё раз.');
       } else if (code === 'auth/popup-blocked') {
         setAuthError('Браузер заблокировал всплывающее окно. Разрешите всплывающие окна и повторите.');
+      } else if (code === 'auth/network-request-failed') {
+        setAuthError('Нет связи с сервером авторизации. Проверьте интернет и попробуйте снова.');
+      } else if (code === 'auth/unauthorized-domain') {
+        setAuthError('Этот домен ещё не разрешён в настройках входа Google. Можно продолжить без входа.');
+      } else if (code === 'auth/operation-not-supported-in-this-environment') {
+        setAuthError('Встроенный WebView не поддерживает всплывающее окно входа. Откройте приложение в Chrome.');
+      } else if (code === 'auth/too-many-requests') {
+        setAuthError('Слишком много попыток входа подряд. Подождите пару минут и повторите.');
+      } else if (code === 'auth/user-disabled') {
+        setAuthError('Этот аккаунт Google временно отключён.');
+      } else if (code === 'auth/internal-error') {
+        setAuthError('Внутренняя ошибка сервиса входа. Повторите попытку через несколько секунд.');
       } else {
         setAuthError('Не удалось войти через Google. Проверьте соединение и попробуйте снова.');
       }
@@ -120,8 +132,12 @@ export function AuthProvider({
   }, [onEnterWorkspace]);
 
   const signOutUser = useCallback(async () => {
-    await signOut(auth);
-    toast('Вы вышли из аккаунта');
+    try {
+      await signOut(auth);
+      toast('Вы вышли из аккаунта');
+    } catch {
+      toast.error('Не удалось выйти из аккаунта. Попробуйте ещё раз.');
+    }
   }, []);
 
   const value = useMemo(
