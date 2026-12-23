@@ -148,7 +148,8 @@ function AndroidAppContent({
       onTabChange={setActiveTab}
       onNewProject={() => openNewProject()}
       headerTitle={TAB_TITLE[activeTab]}
-      showFab={activeTab === 'projects' || activeTab === 'home'}
+      showFab={activeTab === 'projects'}
+      fitViewport={activeTab === 'home'}
       hapticsEnabled={prefs.haptics}
       headerRight={
         <div className="flex items-center gap-2">

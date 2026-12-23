@@ -1046,7 +1046,7 @@ export function ProjectEditor({
                   slug={slug}
                   html={html}
                   screensCount={screensCount}
-                  defaultViewport="mobile"
+                  defaultViewport="fit"
                   hideTabSwitch
                 />
               ) : (

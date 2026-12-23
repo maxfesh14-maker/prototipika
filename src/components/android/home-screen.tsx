@@ -18,6 +18,13 @@ import { type ProjectRecord } from '@/lib/projects';
 import { type BackendConfigStatus } from '@/components/workspace/api';
 import { triggerHaptic } from '@/lib/android-settings';
 
+const SHORT_LAYOUT_LABEL: Record<LayoutType, string> = {
+  landing: 'Лендинг',
+  dashboard: 'SaaS',
+  app: 'App',
+  shop: 'Магазин',
+};
+
 function formatShortDate(project: ProjectRecord): string {
   const millis = project.updatedAt?.toMillis?.();
   if (!millis) return 'только что';
@@ -64,24 +71,31 @@ export function HomeScreen({
     (configStatus.maintenance?.yandexgpt ?? true);
 
   return (
-    <div className="a-fade-up space-y-6 lg:space-y-8">
-      {/* Main Studio Composer — Android Card */}
-      <section className="grid gap-6 lg:grid-cols-[1.25fr_0.75fr] lg:items-stretch">
+    <div className="a-fade-up flex h-full min-h-0 flex-col gap-3 lg:block lg:h-auto lg:space-y-8">
+      {/* Main Studio Composer — Scales smoothly inside 1 phone viewport */}
+      <section className="flex min-h-0 flex-1 flex-col gap-3 lg:grid lg:flex-none lg:grid-cols-[1.25fr_0.75fr] lg:items-stretch lg:gap-6">
         <form
           onSubmit={handleSubmit}
-          className="flex flex-col justify-between rounded-[28px] border border-border bg-surface-container p-5 sm:p-6"
+          className="flex min-h-0 flex-1 flex-col justify-between rounded-[22px] border border-border bg-surface-container p-3.5 sm:p-5 lg:rounded-[28px] lg:p-6"
         >
-          <div>
-            <p className="text-sm text-muted-foreground">
-              {userName ? `Привет, ${userName.split(' ')[0]}` : 'Мобильная студия'}
-            </p>
-            <h2 className="mt-1.5 text-[24px] font-bold leading-tight tracking-tight text-foreground sm:text-[30px] [text-wrap:balance]">
-              Опиши сайт — соберу прямо в чате
+          <div className="flex min-h-0 flex-1 flex-col">
+            <div className="flex items-center justify-between gap-2">
+              <p className="truncate text-xs text-muted-foreground sm:text-sm">
+                {userName ? `Привет, ${userName.split(' ')[0]}` : 'Мобильная студия'}
+              </p>
+              <p className="inline-flex shrink-0 items-center gap-1 text-[11px] text-acid">
+                <Cpu className="h-3 w-3" />
+                Движок
+              </p>
+            </div>
+
+            <h2 className="mt-1 text-[clamp(18px,5.2vw,28px)] font-bold leading-[1.15] tracking-tight text-foreground [text-wrap:balance]">
+              Опиши сайт — соберу в чате
             </h2>
 
-            {/* Swipeable format selector */}
+            {/* Single-row 4-column format grid (no horizontal scroll needed) */}
             <div
-              className="no-scrollbar -mx-1 mt-5 flex gap-2 overflow-x-auto px-1 pb-1"
+              className="mt-2.5 grid grid-cols-4 gap-1.5 lg:mt-4 lg:flex lg:gap-2"
               role="group"
               aria-label="Тип проекта"
             >
@@ -97,30 +111,30 @@ export function HomeScreen({
                     }}
                     aria-pressed={active}
                     className={cn(
-                      'm3-press min-h-[40px] shrink-0 whitespace-nowrap rounded-full px-4 text-[13px] font-medium',
+                      'm3-press flex h-9 items-center justify-center whitespace-nowrap rounded-full px-1.5 text-[12px] font-medium lg:h-10 lg:px-4 lg:text-[13px]',
                       active
                         ? 'bg-primary text-primary-foreground'
                         : 'bg-surface-high text-muted-foreground hover:text-foreground',
                     )}
                   >
-                    {opt.label}
+                    <span className="lg:hidden">{SHORT_LAYOUT_LABEL[opt.id]}</span>
+                    <span className="hidden lg:inline">{opt.label}</span>
                   </button>
                 );
               })}
             </div>
 
             <textarea
-              rows={3}
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
               maxLength={1200}
-              placeholder="Например: сайт кофейни «Зерно» с меню, подпиской и бронью столика…"
-              className="mt-4 w-full resize-none rounded-2xl border border-border bg-background px-4 py-3 text-[15px] leading-relaxed text-foreground placeholder:text-muted-foreground/70 focus:border-acid/70 focus:outline-none focus:ring-2 focus:ring-acid/25"
+              placeholder="Например: кофейня «Зерно» с меню и бронью столика…"
+              className="mt-2.5 min-h-[68px] w-full flex-1 resize-none rounded-2xl border border-border bg-background px-3.5 py-2.5 text-[14px] leading-snug text-foreground placeholder:text-muted-foreground/70 focus:border-acid/70 focus:outline-none focus:ring-2 focus:ring-acid/25 lg:mt-4 lg:min-h-[112px] lg:px-4 lg:py-3 lg:text-[15px]"
             />
           </div>
 
-          <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <p className="inline-flex items-center gap-2 text-xs text-muted-foreground">
+          <div className="mt-2.5 flex items-center justify-between gap-2 lg:mt-4">
+            <p className="hidden items-center gap-2 text-xs text-muted-foreground lg:inline-flex">
               <Cpu className="h-3.5 w-3.5 shrink-0 text-acid" />
               <span>
                 Движок активен
@@ -129,7 +143,7 @@ export function HomeScreen({
             </p>
             <button
               type="submit"
-              className="m3-press inline-flex h-12 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-2xl bg-primary px-6 text-[15px] font-semibold text-primary-foreground hover:brightness-95"
+              className="m3-press inline-flex h-11 w-full shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-2xl bg-primary px-5 text-[14px] font-semibold text-primary-foreground hover:brightness-95 lg:h-12 lg:w-auto lg:px-6 lg:text-[15px]"
             >
               <span>{prompt.trim() ? 'Собрать в чате' : 'Открыть студию'}</span>
               <ArrowRight className="h-4 w-4" />
@@ -137,8 +151,8 @@ export function HomeScreen({
           </div>
         </form>
 
-        {/* Quick Status / Cloud Sync Card */}
-        <div className="flex flex-col justify-between gap-4 rounded-[28px] border border-border bg-surface-container p-5 sm:p-6">
+        {/* Compact Status / Cloud Bar on Mobile, Full Card on Desktop */}
+        <div className="hidden flex-col justify-between gap-4 rounded-[28px] border border-border bg-surface-container p-6 lg:flex">
           <div className="space-y-4">
             <div className="flex items-start gap-3">
               <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-acid/15 text-acid">
@@ -166,56 +180,56 @@ export function HomeScreen({
             )}
           </div>
 
-          <div className="flex flex-col gap-2">
-            {isSignedIn ? (
-              <button
-                type="button"
-                onClick={() => {
-                  triggerHaptic(8, hapticsEnabled);
-                  onGoToProjects();
-                }}
-                className="m3-press flex h-12 w-full items-center justify-between rounded-2xl bg-surface-high px-4 text-sm font-medium text-foreground hover:bg-white/[0.12]"
-              >
-                <span className="inline-flex items-center gap-2.5">
-                  <FolderOpen className="h-4 w-4 text-acid" />
-                  Мои проекты ({recentProjects.length})
-                </span>
-                <ChevronRight className="h-4 w-4 text-muted-foreground" />
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  triggerHaptic(10, hapticsEnabled);
-                  onSignIn();
-                }}
-                className="m3-press flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-surface-high px-4 text-sm font-semibold text-foreground hover:bg-white/[0.12]"
-              >
-                Войти через Google
-              </button>
-            )}
-          </div>
+          {isSignedIn ? (
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic(8, hapticsEnabled);
+                onGoToProjects();
+              }}
+              className="m3-press flex h-12 w-full items-center justify-between rounded-2xl bg-surface-high px-4 text-sm font-medium text-foreground hover:bg-white/[0.12]"
+            >
+              <span className="inline-flex items-center gap-2.5">
+                <FolderOpen className="h-4 w-4 text-acid" />
+                Мои проекты ({recentProjects.length})
+              </span>
+              <ChevronRight className="h-4 w-4 text-muted-foreground" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic(10, hapticsEnabled);
+                onSignIn();
+              }}
+              className="m3-press flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-surface-high px-4 text-sm font-semibold text-foreground hover:bg-white/[0.12]"
+            >
+              Войти через Google
+            </button>
+          )}
         </div>
       </section>
 
-      {/* Starter Ideas — Horizontal Swipe on Mobile, 4-Col on Desktop */}
-      <section>
-        <div className="mb-3 flex items-center justify-between gap-2">
-          <h3 className="text-base font-semibold text-foreground">Быстрый старт</h3>
+      {/* Compact 2x2 Starter Templates Grid (fits 100% on phone without scrolling) */}
+      <section className="shrink-0">
+        <div className="mb-1.5 flex items-center justify-between gap-2 lg:mb-3">
+          <h3 className="text-sm font-semibold text-foreground lg:text-base">
+            Быстрый старт
+          </h3>
           <button
             type="button"
             onClick={() => {
               triggerHaptic(8, hapticsEnabled);
               onGoToTemplates();
             }}
-            className="m3-press inline-flex min-h-[40px] items-center gap-1 whitespace-nowrap rounded-full px-3 text-[13px] font-medium text-acid hover:bg-acid/10"
+            className="m3-press inline-flex h-8 items-center gap-0.5 whitespace-nowrap rounded-full px-2.5 text-xs font-medium text-acid hover:bg-acid/10 lg:h-10 lg:text-[13px]"
           >
             Все шаблоны
-            <ChevronRight className="h-4 w-4" />
+            <ChevronRight className="h-3.5 w-3.5" />
           </button>
         </div>
 
-        <div className="no-scrollbar -mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-1 lg:mx-0 lg:grid lg:grid-cols-4 lg:overflow-visible lg:px-0">
+        <div className="grid grid-cols-2 gap-2 lg:grid-cols-4 lg:gap-3">
           {STARTER_TEMPLATES.map((tpl) => {
             const layoutLabel =
               LAYOUT_OPTIONS.find((l) => l.id === tpl.layout)?.label ?? 'Лендинг';
@@ -227,18 +241,20 @@ export function HomeScreen({
                   triggerHaptic(10, hapticsEnabled);
                   onStartPrompt(tpl.prompt, tpl.layout);
                 }}
-                className="m3-press flex w-[76vw] max-w-[280px] shrink-0 snap-start flex-col justify-between rounded-[24px] border border-border bg-surface-container p-4 text-left hover:border-acid/50 lg:w-auto lg:max-w-none"
+                className="m3-press flex flex-col justify-between rounded-[18px] border border-border bg-surface-container px-3 py-2.5 text-left hover:border-acid/50 lg:rounded-[24px] lg:p-4"
               >
-                <div>
-                  <div className="text-xs text-muted-foreground">{layoutLabel}</div>
-                  <div className="mt-1 text-base font-semibold text-foreground">
+                <div className="min-w-0">
+                  <div className="truncate text-[11px] text-muted-foreground lg:text-xs">
+                    {layoutLabel}
+                  </div>
+                  <div className="mt-0.5 truncate text-[13px] font-semibold text-foreground lg:mt-1 lg:text-base">
                     {tpl.label}
                   </div>
-                  <p className="mt-2 line-clamp-2 text-[13px] leading-relaxed text-muted-foreground">
+                  <p className="mt-2 hidden line-clamp-2 text-[13px] leading-relaxed text-muted-foreground lg:block">
                     {tpl.prompt}
                   </p>
                 </div>
-                <div className="mt-4 inline-flex items-center gap-1.5 text-[13px] font-medium text-acid">
+                <div className="mt-2 hidden items-center gap-1.5 text-[13px] font-medium text-acid lg:inline-flex">
                   <LayoutGrid className="h-3.5 w-3.5" />
                   Собрать сейчас
                 </div>
@@ -248,9 +264,50 @@ export function HomeScreen({
         </div>
       </section>
 
-      {/* Recent Projects List (Android Tap Rows) */}
+      {/* Single-Row Cloud / Maintenance Footer Strip on Mobile */}
+      <div className="shrink-0 lg:hidden">
+        {isSignedIn ? (
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic(8, hapticsEnabled);
+              onGoToProjects();
+            }}
+            className="m3-press flex h-11 w-full items-center justify-between rounded-2xl border border-border bg-surface-container px-3.5 text-xs font-medium text-foreground"
+          >
+            <span className="inline-flex items-center gap-2 truncate">
+              <Cloud className="h-3.5 w-3.5 shrink-0 text-acid" />
+              Мои проекты ({recentProjects.length})
+              {maintenanceActive && (
+                <span className="text-amber-300/90">· ИИ техработы</span>
+              )}
+            </span>
+            <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic(10, hapticsEnabled);
+              onSignIn();
+            }}
+            className="m3-press flex h-11 w-full items-center justify-between rounded-2xl border border-border bg-surface-container px-3.5 text-xs font-medium text-foreground"
+          >
+            <span className="inline-flex items-center gap-2 truncate">
+              <Cloud className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+              Войти для сохранения
+              {maintenanceActive && (
+                <span className="text-amber-300/90">· ИИ техработы</span>
+              )}
+            </span>
+            <ChevronRight className="h-4 w-4 shrink-0 text-acid" />
+          </button>
+        )}
+      </div>
+
+      {/* Recent Projects List (Desktop only so mobile never needs to scroll) */}
       {isSignedIn && recentProjects.length > 0 && (
-        <section>
+        <section className="hidden lg:block">
           <div className="mb-3 flex items-center justify-between gap-2">
             <h3 className="text-base font-semibold text-foreground">Недавние</h3>
             <button

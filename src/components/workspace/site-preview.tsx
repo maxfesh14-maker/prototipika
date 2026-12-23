@@ -14,8 +14,9 @@ import {
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { downloadHtmlFile } from '@/lib/site-engine';
+import { AutoScaledFrame } from '@/components/android/auto-scaled-frame';
 
-type ViewportMode = 'desktop' | 'tablet' | 'mobile';
+type ViewportMode = 'fit' | 'desktop' | 'tablet' | 'mobile';
 type ViewTab = 'preview' | 'code';
 
 export function SitePreview({
@@ -107,28 +108,46 @@ export function SitePreview({
           )}
 
           {tab === 'preview' && (
-            <div className="hidden items-center rounded-xl border border-border bg-background/60 p-0.5 sm:flex">
-              {(
-                [
-                  { id: 'desktop', icon: Monitor, label: 'Десктоп' },
-                  { id: 'tablet', icon: Tablet, label: 'Планшет' },
-                  { id: 'mobile', icon: Smartphone, label: 'Телефон' },
-                ] as const
-              ).map(({ id, icon: Icon, label }) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setViewport(id)}
-                  title={label}
-                  aria-label={label}
-                  className={cn(
-                    'flex h-8 w-8 items-center justify-center rounded-lg transition-colors',
-                    viewport === id ? 'bg-acid text-primary-foreground' : 'text-muted-foreground hover:text-foreground',
-                  )}
-                >
-                  <Icon className="h-3.5 w-3.5" />
-                </button>
-              ))}
+            <div className="flex items-center rounded-xl border border-border bg-background/60 p-0.5">
+              <button
+                type="button"
+                onClick={() => setViewport('fit')}
+                title="Автомасштаб под экран"
+                aria-label="Автомасштаб"
+                className={cn(
+                  'h-8 rounded-lg px-2 text-[11px] font-semibold transition-colors',
+                  viewport === 'fit'
+                    ? 'bg-acid text-primary-foreground'
+                    : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                Авто
+              </button>
+              <div className="hidden items-center sm:flex">
+                {(
+                  [
+                    { id: 'desktop', icon: Monitor, label: 'Десктоп' },
+                    { id: 'tablet', icon: Tablet, label: 'Планшет' },
+                    { id: 'mobile', icon: Smartphone, label: 'Телефон' },
+                  ] as const
+                ).map(({ id, icon: Icon, label }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setViewport(id)}
+                    title={label}
+                    aria-label={label}
+                    className={cn(
+                      'flex h-8 w-8 items-center justify-center rounded-lg transition-colors',
+                      viewport === id
+                        ? 'bg-acid text-primary-foreground'
+                        : 'text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                  </button>
+                ))}
+              </div>
             </div>
           )}
 
@@ -163,17 +182,28 @@ export function SitePreview({
         </div>
       </div>
 
-      <div className="relative flex min-h-0 flex-1 justify-center overflow-auto bg-[#060608] p-2 sm:p-3">
+      <div className="relative flex min-h-0 flex-1 justify-center overflow-hidden bg-[#060608] p-1.5 sm:overflow-auto sm:p-3">
         {tab === 'preview' ? (
-          <iframe
-            title={`Предпросмотр: ${title}`}
-            srcDoc={html}
-            sandbox="allow-scripts"
-            className={cn(
-              'h-full min-h-[380px] w-full rounded-xl border border-border bg-[#09090b] transition-[max-width] duration-200',
-              widthClass,
-            )}
-          />
+          viewport === 'fit' ? (
+            <AutoScaledFrame
+              title={`Предпросмотр: ${title}`}
+              html={html}
+              baseWidth={412}
+              baseHeight={760}
+              interactive
+              className="rounded-xl border border-border"
+            />
+          ) : (
+            <iframe
+              title={`Предпросмотр: ${title}`}
+              srcDoc={html}
+              sandbox="allow-scripts"
+              className={cn(
+                'h-full min-h-[380px] w-full rounded-xl border border-border bg-[#09090b] transition-[max-width] duration-200',
+                widthClass,
+              )}
+            />
+          )
         ) : (
           <pre className="w-full overflow-auto rounded-xl border border-border bg-[#09090b] p-4 font-mono text-xs leading-relaxed text-white/80">
             <code>{html}</code>

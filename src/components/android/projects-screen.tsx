@@ -20,6 +20,7 @@ import {
 import { deleteProjectRecord, type ProjectRecord } from '@/lib/projects';
 import { triggerHaptic } from '@/lib/android-settings';
 import { BottomSheet } from './bottom-sheet';
+import { AutoScaledFrame } from './auto-scaled-frame';
 
 function formatUpdatedAt(project: ProjectRecord): string {
   const millis = project.updatedAt?.toMillis?.();
@@ -227,12 +228,11 @@ export function ProjectsScreen({
                   }}
                   className="relative h-40 w-full overflow-hidden border-b border-border bg-[#060608] text-left"
                 >
-                  <iframe
+                  <AutoScaledFrame
                     title={project.title}
-                    srcDoc={project.html}
-                    sandbox="allow-scripts"
-                    tabIndex={-1}
-                    className="pointer-events-none h-[640px] w-[1280px] origin-top-left scale-[0.3] border-0 bg-[#09090b]"
+                    html={project.html}
+                    baseWidth={1280}
+                    baseHeight={720}
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-background/60 via-transparent to-transparent" />
                 </button>
