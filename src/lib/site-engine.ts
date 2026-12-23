@@ -1,4 +1,4 @@
-export type EngineType = 'yandexgpt' | 'engine';
+export type EngineType = 'ai' | 'yandexgpt' | 'engine';
 export type LayoutType = 'landing' | 'dashboard' | 'app' | 'shop';
 
 export interface GeneratedSite {
@@ -803,4 +803,379 @@ export function downloadHtmlFile(filename: string, html: string) {
   a.click();
   a.remove();
   URL.revokeObjectURL(url);
+}
+
+export interface ChatEngineResult {
+  reply: string;
+  updatedSite?: GeneratedSite;
+  suggestions: string[];
+  layout: LayoutType;
+}
+
+function replaceCssVar(html: string, varName: string, value: string): string {
+  const re = new RegExp(`(${varName}\\s*:\\s*)([^;]+)(;)`, 'i');
+  if (re.test(html)) {
+    return html.replace(re, `$1${value}$3`);
+  }
+  return html;
+}
+
+function insertBeforeClosingMainOrFooter(html: string, sectionHtml: string): string {
+  if (/<\/main>/i.test(html)) {
+    return html.replace(/<\/main>/i, `${sectionHtml}\n  </main>`);
+  }
+  if (/<footer[\s>]/i.test(html)) {
+    return html.replace(/<footer([\s>])/i, `${sectionHtml}\n  <footer$1`);
+  }
+  if (/<\/body>/i.test(html)) {
+    return html.replace(/<\/body>/i, `${sectionHtml}\n</body>`);
+  }
+  return `${html}\n${sectionHtml}`;
+}
+
+function detectThemeOverride(lower: string): {
+  label: string;
+  vars: Record<string, string>;
+} | null {
+  if (/(светл|бел[а-я]*\s+тем|дневн[а-я]*\s+тем|light)/.test(lower)) {
+    return {
+      label: 'светлую тему',
+      vars: {
+        '--bg': '#f8fafc',
+        '--surface': '#ffffff',
+        '--surface2': '#f1f5f9',
+        '--border': 'rgba(15,23,42,0.10)',
+        '--text': '#0f172a',
+        '--muted': 'rgba(15,23,42,0.62)',
+        '--accent': '#16a34a',
+        '--accent-text': '#ffffff',
+      },
+    };
+  }
+  if (/(т[её]мн|ночн[а-я]*\s+тем|dark)/.test(lower)) {
+    return {
+      label: 'тёмную тему',
+      vars: {
+        '--bg': '#09090b',
+        '--surface': '#111114',
+        '--surface2': '#18181c',
+        '--border': 'rgba(255,255,255,0.09)',
+        '--text': '#fafafa',
+        '--muted': 'rgba(250,250,250,0.62)',
+        '--accent': '#c8ff00',
+        '--accent-text': '#09090b',
+      },
+    };
+  }
+  if (/(син[ийя]|голуб|лазур|небесн)/.test(lower)) {
+    return { label: 'синий акцент', vars: { '--accent': '#38bdf8', '--accent-text': '#082f49' } };
+  }
+  if (/(красн|алый|бордо|рубин)/.test(lower)) {
+    return { label: 'красный акцент', vars: { '--accent': '#fb7185', '--accent-text': '#2c0711' } };
+  }
+  if (/(зелен|изумруд|мята|бирюз)/.test(lower)) {
+    return { label: 'зелёный акцент', vars: { '--accent': '#34d399', '--accent-text': '#022c22' } };
+  }
+  if (/(фиолет|сирен|лавандов|пурпур)/.test(lower)) {
+    return { label: 'фиолетовый акцент', vars: { '--accent': '#a78bfa', '--accent-text': '#140b29' } };
+  }
+  if (/(оранж|золот|ж[её]лт|янтар|т[её]пл)/.test(lower)) {
+    return { label: 'тёплый оранжевый акцент', vars: { '--accent': '#f59e0b', '--accent-text': '#140c04' } };
+  }
+  if (/(лайм|кислот|неон)/.test(lower)) {
+    return { label: 'кислотно-лаймовый акцент', vars: { '--accent': '#c8ff00', '--accent-text': '#09090b' } };
+  }
+  return null;
+}
+
+function detectLayoutSwitch(lower: string): LayoutType | null {
+  if (/(магазин|каталог|интернет-магазин|корзин[аы]|e-?commerce)/.test(lower)) return 'shop';
+  if (/(дашборд|аналитик|crm|админк|таблиц[аы]\s+продаж)/.test(lower)) return 'dashboard';
+  if (/(приложени[ея]|сервис|кабинет|трекер|меню\s+на\s+недел)/.test(lower)) return 'app';
+  if (/(лендинг|одностраничн|промо-?страниц)/.test(lower)) return 'landing';
+  return null;
+}
+
+function countSectionsClient(html: string): number {
+  const matches = html.match(/<(section|header|footer|main|article)\b/gi);
+  return Math.max(1, Math.min(24, matches ? matches.length : 4));
+}
+
+export function converseWithBuiltinEngine(params: {
+  message: string;
+  currentPrompt: string;
+  currentLayout: LayoutType;
+  currentTitle: string;
+  currentSlug: string;
+  currentHtml: string;
+}): ChatEngineResult {
+  const msg = params.message.trim();
+  const lower = msg.toLowerCase();
+  const hasSite = Boolean(params.currentHtml && params.currentHtml.trim().length > 50);
+
+  // 1. Pure greeting / help / brainstorming (without modifying the site)
+  const isGreeting =
+    /^(привет|здравствуй|здравствуйте|хай|добрый\s+(день|вечер|утро)|ку|йоу|hello|hi)[!.,\s]*$/i.test(msg);
+  const isHelpQuestion =
+    /(что ты умеешь|как (ты|это) работаешь|чем можешь помочь|что добавить|посоветуй|иде[яи]|какие разделы)/.test(
+      lower,
+    ) && !/(создай|сделай|добавь|поменяй|измени|переделай|собери)/.test(lower);
+
+  if (isGreeting) {
+    return {
+      layout: params.currentLayout,
+      reply: hasSite
+        ? `Привет! Работаем над «${params.currentTitle || 'проектом'}». Напиши, что поменять — например, тему, цвета, название или какой новый блок добавить.`
+        : 'Привет! Я встроенный движок «Прототипики» — работаю мгновенно и без токенов. Опиши, какой сайт или приложение тебе нужно, и я сразу соберу рабочий прототип и буду дорабатывать его с тобой в чате!',
+      suggestions: hasSite
+        ? ['Добавь отзывы', 'Сделай светлую тему', 'Добавь калькулятор стоимости']
+        : ['Лендинг кофейни «Зерно»', 'SaaS-дашборд для продаж', 'Магазин света и декора'],
+    };
+  }
+
+  if (isHelpQuestion) {
+    return {
+      layout: params.currentLayout,
+      reply: hasSite
+        ? `Для «${params.currentTitle || 'сайта'}» я могу сразу в чате: переключить светлую/тёмную тему или цвет акцента, поменять название бренда, переделать формат (лендинг, дашборд, приложение, магазин) и добавить блоки — отзывы, калькулятор, контакты, гарантии или галерею. Что сделаем первым?`
+        : 'Я умею собирать адаптивные лендинги, SaaS-дашборды, веб-приложения и интернет-магазины прямо в чате: можно обсудить структуру, поменять палитру, переименовать бренд и добавлять готовые интерактивные блоки.',
+      suggestions: hasSite
+        ? ['Добавь контакты', 'Добавь гарантию и преимущества', 'Сделай синий акцент']
+        : ['Опиши проект кофейни', 'Собери интернет-магазин', 'Собери веб-приложение'],
+    };
+  }
+
+  // 2. If there is no site yet, generate one and introduce it!
+  if (!hasSite) {
+    const requestedLayout = detectLayoutSwitch(lower) ?? params.currentLayout;
+    const site = generateWithBuiltinEngine(msg, requestedLayout);
+    const layoutNames: Record<LayoutType, string> = {
+      landing: 'лендинг',
+      dashboard: 'SaaS-дашборд',
+      app: 'веб-приложение',
+      shop: 'интернет-магазин',
+    };
+    return {
+      layout: requestedLayout,
+      updatedSite: site,
+      reply: `Собрал ${layoutNames[requestedLayout]} «${site.title}» (${site.screensCount} блоков) — уже можно кликать в предпросмотре справа! Хочешь поменять цвета, название или добавить отзывы, калькулятор или контакты?`,
+      suggestions: ['Сделай светлую тему', 'Добавь отзывы', 'Добавь калькулятор стоимости'],
+    };
+  }
+
+  // 3. Apply targeted conversational edits to the existing site!
+  let nextHtml = params.currentHtml;
+  let nextTitle = params.currentTitle || 'Проект';
+  let nextSlug = params.currentSlug || 'project.site';
+  let nextLayout = params.currentLayout;
+  const changes: string[] = [];
+
+  // 3a. Layout conversion explicitly requested
+  const wantsLayoutSwitch =
+    /(переделай|преврати|сделай|поменяй|измени).*(магазин|каталог|дашборд|приложени|лендинг)/.test(lower) ||
+    /^(магазин|дашборд|приложение|лендинг)[!.]?$/i.test(msg);
+  const switchedLayout = wantsLayoutSwitch ? detectLayoutSwitch(lower) : null;
+  if (switchedLayout && switchedLayout !== params.currentLayout) {
+    const rebuilt = generateWithBuiltinEngine(
+      params.currentPrompt || msg,
+      switchedLayout,
+      msg,
+    );
+    const layoutNames: Record<LayoutType, string> = {
+      landing: 'лендинг',
+      dashboard: 'SaaS-дашборд',
+      app: 'веб-приложение',
+      shop: 'интернет-магазин',
+    };
+    return {
+      layout: switchedLayout,
+      updatedSite: rebuilt,
+      reply: `Пересобрал проект «${rebuilt.title}» в формате «${layoutNames[switchedLayout]}». Проверь навигацию и интерактивные элементы справа — если нужно, допилим детали!`,
+      suggestions: ['Поменяй цвет на синий', 'Добавь контакты', 'Добавь отзывы'],
+    };
+  }
+
+  // 3b. Brand rename
+  const renameMatch = msg.match(
+    /(?:назови|переименуй|поменяй\s+название(?:\s+на)?|новое\s+название)\s+[«"']?([^«"'»\n]{2,36})[»"']?/i,
+  );
+  if (renameMatch?.[1]) {
+    const newBrand = renameMatch[1].replace(/[.!?]+$/, '').trim();
+    if (newBrand && newBrand !== nextTitle) {
+      const oldTitle = nextTitle;
+      const safeOld = oldTitle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (oldTitle.length >= 2) {
+        nextHtml = nextHtml.replace(new RegExp(safeOld, 'g'), escapeHtml(newBrand));
+      }
+      nextTitle = newBrand;
+      nextSlug = makeSlug(newBrand);
+      changes.push(`переименовал проект в «${newBrand}»`);
+    }
+  }
+
+  // 3c. Theme / accent change
+  const theme = detectThemeOverride(lower);
+  if (theme) {
+    for (const [k, v] of Object.entries(theme.vars)) {
+      nextHtml = replaceCssVar(nextHtml, k, v);
+    }
+    changes.push(`применил ${theme.label}`);
+  }
+
+  // 3d. Add sections requested in chat
+  if (/(отзыв|клиент[аы]\s+пиш|комментари)/.test(lower) && !/id="chat-reviews"/.test(nextHtml)) {
+    const reviewsBlock = `
+    <section id="chat-reviews" class="section" style="padding:52px 20px;border-top:1px solid var(--border);max-width:1120px;margin:0 auto;">
+      <span class="badge">Отзывы</span>
+      <h2 style="font-size:28px;margin:14px 0 24px;letter-spacing:-0.02em;">Что говорят клиенты</h2>
+      <div class="grid-3" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;">
+        <article class="card">
+          <p style="font-size:14px;color:var(--text);">«Всё запустили быстрее, чем планировали. Интерфейс понятный, команда сразу включилась.»</p>
+          <p style="margin-top:14px;font-size:12px;color:var(--muted);">Анна Соколова · Руководитель продукта</p>
+        </article>
+        <article class="card">
+          <p style="font-size:14px;color:var(--text);">«Отлично выглядит и на телефоне, и на ноутбуке. Заявки пошли в первый же вечер.»</p>
+          <p style="margin-top:14px;font-size:12px;color:var(--muted);">Дмитрий Волков · Основатель студии</p>
+        </article>
+        <article class="card">
+          <p style="font-size:14px;color:var(--text);">«Приятный дизайн без лишнего шума и быстрая обратная связь. Рекомендую коллегам.»</p>
+          <p style="margin-top:14px;font-size:12px;color:var(--muted);">Мария Орлова · Маркетолог</p>
+        </article>
+      </div>
+    </section>`;
+    nextHtml = insertBeforeClosingMainOrFooter(nextHtml, reviewsBlock);
+    changes.push('добавил блок с отзывами клиентов');
+  }
+
+  if (/(калькулятор|расч[её]т\s+стоимости|посчитать\s+цен)/.test(lower) && !/id="chat-calc"/.test(nextHtml)) {
+    const calcBlock = `
+    <section id="chat-calc" class="section" style="padding:52px 20px;border-top:1px solid var(--border);max-width:1120px;margin:0 auto;">
+      <div class="card" style="display:grid;gap:18px;max-width:680px;">
+        <div>
+          <span class="badge">Калькулятор</span>
+          <h2 style="font-size:26px;margin-top:12px;letter-spacing:-0.02em;">Оцените стоимость за 10 секунд</h2>
+        </div>
+        <label style="display:grid;gap:8px;font-size:14px;">
+          <span>Объём / количество единиц: <strong id="calc-units-val">5</strong></span>
+          <input id="calc-units" type="range" min="1" max="30" value="5" style="accent-color:var(--accent);" />
+        </label>
+        <div style="display:flex;justify-content:space-between;align-items:center;padding-top:10px;border-top:1px solid var(--border);">
+          <span style="font-size:14px;color:var(--muted);">Ориентировочная цена</span>
+          <strong id="calc-total" style="font-size:26px;color:var(--accent);">14 500 ₽</strong>
+        </div>
+      </div>
+      <script>
+        (function(){
+          var slider = document.getElementById('calc-units');
+          var valEl = document.getElementById('calc-units-val');
+          var totalEl = document.getElementById('calc-total');
+          if (!slider) return;
+          slider.addEventListener('input', function(){
+            var n = Number(slider.value || 1);
+            valEl.textContent = String(n);
+            totalEl.textContent = (n * 2900).toLocaleString('ru-RU') + ' ₽';
+          });
+        })();
+      </script>
+    </section>`;
+    nextHtml = insertBeforeClosingMainOrFooter(nextHtml, calcBlock);
+    changes.push('добавил интерактивный калькулятор стоимости');
+  }
+
+  if (/(контакт|адрес|телефон|карт[ау]|где\s+находи|связ[аь])/.test(lower) && !/id="chat-contacts"/.test(nextHtml)) {
+    const contactsBlock = `
+    <section id="chat-contacts" class="section" style="padding:52px 20px;border-top:1px solid var(--border);max-width:1120px;margin:0 auto;">
+      <div class="card" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:18px;">
+        <div>
+          <span class="badge">Контакты</span>
+          <h2 style="font-size:24px;margin-top:12px;">Всегда на связи</h2>
+          <p style="margin-top:8px;font-size:13px;color:var(--muted);">Отвечаем ежедневно с 09:00 до 21:00 по Москве.</p>
+        </div>
+        <div style="display:grid;gap:8px;font-size:14px;align-content:center;">
+          <div><strong>Телефон:</strong> +7 (900) 123-45-67</div>
+          <div><strong>Email:</strong> hello@${escapeHtml(nextSlug)}</div>
+          <div><strong>Адрес:</strong> Москва, ул. Примерная, д. 12</div>
+        </div>
+      </div>
+    </section>`;
+    nextHtml = insertBeforeClosingMainOrFooter(nextHtml, contactsBlock);
+    changes.push('добавил блок с контактами');
+  }
+
+  if (/(гарант|безопасн|доставк|услови[яй]|преимуществ)/.test(lower) && !/id="chat-guarantee"/.test(nextHtml)) {
+    const guaranteeBlock = `
+    <section id="chat-guarantee" class="section" style="padding:52px 20px;border-top:1px solid var(--border);max-width:1120px;margin:0 auto;">
+      <span class="badge">Гарантии</span>
+      <h2 style="font-size:26px;margin:14px 0 22px;letter-spacing:-0.02em;">Почему нам доверяют</h2>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;">
+        <div class="card"><strong>Быстрый запуск</strong><p style="margin-top:6px;font-size:13px;color:var(--muted);">Первый результат уже в день обращения.</p></div>
+        <div class="card"><strong>Прозрачная цена</strong><p style="margin-top:6px;font-size:13px;color:var(--muted);">Никаких скрытых платежей и доплат.</p></div>
+        <div class="card"><strong>Поддержка 7/7</strong><p style="margin-top:6px;font-size:13px;color:var(--muted);">Помогаем на каждом этапе запуска.</p></div>
+      </div>
+    </section>`;
+    nextHtml = insertBeforeClosingMainOrFooter(nextHtml, guaranteeBlock);
+    changes.push('добавил блок с гарантиями');
+  }
+
+  if (/(галере|портфолио|кейс|примеры\s+работ|фото)/.test(lower) && !/id="chat-gallery"/.test(nextHtml)) {
+    const galleryBlock = `
+    <section id="chat-gallery" class="section" style="padding:52px 20px;border-top:1px solid var(--border);max-width:1120px;margin:0 auto;">
+      <span class="badge">Галерея</span>
+      <h2 style="font-size:26px;margin:14px 0 22px;letter-spacing:-0.02em;">Примеры и кейсы</h2>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;">
+        <div class="card" style="padding:0;overflow:hidden;"><div style="height:120px;background:linear-gradient(135deg,var(--surface2),var(--accent));opacity:.85;"></div><div style="padding:14px;"><strong>Кейс №1</strong><p style="font-size:12px;color:var(--muted);margin-top:4px;">Рост заявок ×2.3 за месяц</p></div></div>
+        <div class="card" style="padding:0;overflow:hidden;"><div style="height:120px;background:linear-gradient(135deg,var(--accent),var(--surface2));opacity:.75;"></div><div style="padding:14px;"><strong>Кейс №2</strong><p style="font-size:12px;color:var(--muted);margin-top:4px;">Запуск нового направления</p></div></div>
+        <div class="card" style="padding:0;overflow:hidden;"><div style="height:120px;background:linear-gradient(135deg,var(--surface),var(--accent));opacity:.8;"></div><div style="padding:14px;"><strong>Кейс №3</strong><p style="font-size:12px;color:var(--muted);margin-top:4px;">Автоматизация заказов</p></div></div>
+      </div>
+    </section>`;
+    nextHtml = insertBeforeClosingMainOrFooter(nextHtml, galleryBlock);
+    changes.push('добавил галерею кейсов');
+  }
+
+  // 3e. Update headline if explicitly asked
+  const headlineMatch = msg.match(/(?:заголовок|h1)\s+(?:на\s+)?[«"']([^«"'»\n]{3,90})[»"']/i);
+  if (headlineMatch?.[1]) {
+    const nextH1 = escapeHtml(headlineMatch[1].trim());
+    if (/<h1[^>]*>[\s\S]*?<\/h1>/i.test(nextHtml)) {
+      nextHtml = nextHtml.replace(/(<h1[^>]*>)[\s\S]*?(<\/h1>)/i, `$1${nextH1}$2`);
+      changes.push(`обновил заголовок на «${headlineMatch[1].trim()}»`);
+    }
+  }
+
+  // 4. If we made concrete patches, return updated site and conversational summary!
+  if (changes.length > 0) {
+    return {
+      layout: nextLayout,
+      updatedSite: {
+        title: nextTitle,
+        slug: nextSlug,
+        html: nextHtml,
+        screensCount: countSectionsClient(nextHtml),
+        engine: 'engine',
+        layout: nextLayout,
+      },
+      reply: `Готово! Я ${changes.join(', ')}. Посмотри, как обновился макет справа. Что ещё доработаем?`,
+      suggestions: ['Добавь контакты', 'Добавь калькулятор стоимости', 'Сделай светлую тему'].filter(
+        (s) => !changes.some((c) => c.toLowerCase().includes(s.toLowerCase().split(' ')[1] || '___')),
+      ).slice(0, 3),
+    };
+  }
+
+  // 5. Otherwise, treat descriptive messages as a fresh refinement rebuild
+  if (msg.length >= 16) {
+    const rebuilt = generateWithBuiltinEngine(params.currentPrompt || msg, params.currentLayout, msg);
+    return {
+      layout: params.currentLayout,
+      updatedSite: rebuilt,
+      reply: `Обновил прототип «${rebuilt.title}» с учётом твоего пожелания: «${msg.slice(0, 80)}${msg.length > 80 ? '…' : ''}». Если хочешь точечно поправить цвета, название или добавить отзывы/калькулятор — просто напиши!`,
+      suggestions: ['Добавь отзывы', 'Добавь контакты', 'Сделай синий акцент'],
+    };
+  }
+
+  // 6. Short conversational remark — answer politely and suggest next steps!
+  return {
+    layout: params.currentLayout,
+    reply: `Понял тебя! Для «${nextTitle}» могу сейчас поменять тему (светлую или тёмную), цвет акцента (синий, зелёный, фиолетовый, оранжевый), переименовать проект или добавить отзывы, калькулятор, гарантии, галерею или контакты. Напиши, с чего начнём.`,
+    suggestions: ['Добавь отзывы', 'Сделай светлую тему', 'Добавь контакты'],
+  };
 }

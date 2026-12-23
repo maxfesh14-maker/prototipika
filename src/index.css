@@ -7,6 +7,8 @@
   --color-acid: hsl(var(--acid));
   --color-background: hsl(var(--background));
   --color-foreground: hsl(var(--foreground));
+  --color-surface-container: hsl(var(--surface-container));
+  --color-surface-high: hsl(var(--surface-high));
   --color-card: hsl(var(--card));
   --color-card-foreground: hsl(var(--card-foreground));
   --color-popover: hsl(var(--popover));
@@ -25,8 +27,8 @@
   --color-input: hsl(var(--input));
   --color-ring: hsl(var(--ring));
 
-  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
-  --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, monospace;
+  --font-sans: "Manrope", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 
   --radius-lg: var(--radius);
   --radius-md: calc(var(--radius) - 2px);
@@ -56,53 +58,132 @@
 
 @layer base {
   :root {
-    --font-inter: "Inter";
-    --font-geist-mono: "Geist Mono";
     --background: 240 8% 4%;
-    --foreground: 0 0% 98%;
-    --card: 240 7% 7%;
-    --card-foreground: 0 0% 98%;
-    --popover: 240 7% 6%;
-    --popover-foreground: 0 0% 98%;
+    --foreground: 0 0% 97%;
+    --surface-container: 240 7% 8%;
+    --surface-high: 240 6% 12%;
+    --card: 240 7% 8%;
+    --card-foreground: 0 0% 97%;
+    --popover: 240 7% 8%;
+    --popover-foreground: 0 0% 97%;
     --primary: 69 100% 50%;
-    --primary-foreground: 240 8% 4%;
-    --secondary: 240 5% 12%;
-    --secondary-foreground: 0 0% 98%;
-    --muted: 240 5% 10%;
-    --muted-foreground: 240 5% 62%;
-    --accent: 240 5% 13%;
-    --accent-foreground: 0 0% 98%;
-    --destructive: 0 72% 51%;
+    --primary-foreground: 240 12% 5%;
+    --secondary: 240 6% 13%;
+    --secondary-foreground: 0 0% 97%;
+    --muted: 240 5% 11%;
+    --muted-foreground: 240 5% 65%;
+    --accent: 240 6% 14%;
+    --accent-foreground: 0 0% 97%;
+    --destructive: 0 72% 55%;
     --destructive-foreground: 0 0% 98%;
-    --border: 240 5% 14%;
+    --border: 240 5% 15%;
     --input: 240 5% 16%;
     --ring: 69 100% 50%;
     --acid: 69 100% 50%;
-    --radius: 0.5rem;
+    --radius: 1rem;
+    color-scheme: dark;
+  }
+
+  /* Pure AMOLED theme for Android OLED displays */
+  :root[data-surface="amoled"] {
+    --background: 0 0% 0%;
+    --surface-container: 0 0% 6%;
+    --surface-high: 0 0% 10%;
+    --card: 0 0% 6%;
+    --popover: 0 0% 6%;
+    --secondary: 0 0% 11%;
+    --muted: 0 0% 9%;
+    --border: 0 0% 14%;
+    --input: 0 0% 15%;
+  }
+
+  /* Alternate Android accent choices (Material You dynamic-style palettes) */
+  :root[data-accent="lime"] {
+    --acid: 69 100% 50%;
+    --primary: 69 100% 50%;
+    --ring: 69 100% 50%;
+  }
+
+  :root[data-accent="sky"] {
+    --acid: 199 95% 62%;
+    --primary: 199 95% 62%;
+    --ring: 199 95% 62%;
+  }
+
+  :root[data-accent="amber"] {
+    --acid: 38 96% 58%;
+    --primary: 38 96% 58%;
+    --ring: 38 96% 58%;
+  }
+
+  :root[data-accent="mint"] {
+    --acid: 158 76% 54%;
+    --primary: 158 76% 54%;
+    --ring: 158 76% 54%;
   }
 
   * {
     @apply border-border;
+    -webkit-tap-highlight-color: transparent;
   }
 
   html {
     scroll-behavior: smooth;
+    overscroll-behavior-y: none;
   }
 
   body {
     @apply bg-background text-foreground;
+    font-family: "Manrope", ui-sans-serif, system-ui, sans-serif;
+    letter-spacing: 0.005em;
+    overscroll-behavior-y: none;
+    touch-action: manipulation;
   }
 
   ::selection {
-    background: hsl(69 100% 50%);
-    color: hsl(240 8% 4%);
+    background: hsl(var(--acid));
+    color: hsl(var(--primary-foreground));
   }
+}
+
+/* Android edge-to-edge safe areas */
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.pl-safe {
+  padding-left: env(safe-area-inset-left, 0px);
+}
+.pr-safe {
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
+/* Smooth horizontal swipeable chip bars on Android */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Material 3 tactile press response */
+.m3-press {
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 160ms ease,
+    border-color 160ms ease,
+    opacity 160ms ease;
+}
+.m3-press:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 @keyframes fade-up {
   from {
     opacity: 0;
-    transform: translateY(12px);
+    transform: translateY(10px);
   }
   to {
     opacity: 1;
@@ -119,22 +200,37 @@
   }
 }
 
+@keyframes sheet-up {
+  from {
+    opacity: 0;
+    transform: translateY(28px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 @keyframes pulse-dot {
   0%,
   100% {
     opacity: 1;
   }
   50% {
-    opacity: 0.3;
+    opacity: 0.35;
   }
 }
 
 .a-fade-up {
-  animation: fade-up 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: fade-up 0.32s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .a-fade-in {
-  animation: fade-in 0.4s ease-out both;
+  animation: fade-in 0.22s ease-out both;
+}
+
+.a-sheet-up {
+  animation: sheet-up 0.24s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .a-pulse {

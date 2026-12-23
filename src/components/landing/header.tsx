@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Layers, LayoutGrid, Menu, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/components/auth-dialog";
+import { PWAInstallButton } from "@/components/pwa-install";
 import { Logomark } from "./logomark";
 import { useQueue } from "./queue";
 
@@ -54,6 +55,7 @@ export function Header() {
         </nav>
 
         <div className="flex items-center gap-2">
+          <PWAInstallButton className="hidden lg:inline-flex" />
           <button
             type="button"
             onClick={open}
@@ -116,7 +118,7 @@ export function Header() {
                 </a>
               </li>
             ))}
-            <li className="pt-2">
+            <li className="space-y-2 pt-2">
               <button
                 type="button"
                 onClick={handleStart}
@@ -124,6 +126,7 @@ export function Header() {
               >
                 {user ? "Мои проекты" : "Начать бесплатно"}
               </button>
+              <PWAInstallButton fullWidth />
             </li>
           </ul>
         </nav>

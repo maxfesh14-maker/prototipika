@@ -27,7 +27,7 @@
         "engine": {
           "type": "string",
           "description": "Generation engine used for the current build.",
-          "enum": ["yandexgpt", "engine"]
+          "enum": ["ai", "yandexgpt", "engine"]
         },
         "layout": {
           "type": "string",
@@ -73,6 +73,53 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "A single conversational turn in a project's website builder chat.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user who owns the parent project.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "description": "Author role in the conversation.",
+          "enum": ["user", "assistant"]
+        },
+        "content": {
+          "type": "string",
+          "description": "Plain text message content shown in the chat timeline.",
+          "minLength": 1,
+          "maxLength": 4000
+        },
+        "engine": {
+          "type": "string",
+          "description": "Engine selected when this message was created.",
+          "enum": ["ai", "yandexgpt", "engine"]
+        },
+        "didUpdateSite": {
+          "type": "boolean",
+          "description": "Whether this message produced an updated HTML prototype."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the message was created."
+        }
+      },
+      "required": [
+        "ownerId",
+        "role",
+        "content",
+        "engine",
+        "didUpdateSite",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -81,6 +128,12 @@
         "$ref": "#/entities/Project"
       },
       "description": "User-owned generated website projects."
+    },
+    "/projects/{projectId}/messages/{messageId}": {
+      "schema": {
+        "$ref": "#/entities/ChatMessage"
+      },
+      "description": "Owner-scoped builder chat messages belonging to a project."
     }
   }
 }

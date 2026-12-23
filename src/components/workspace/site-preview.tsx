@@ -23,13 +23,17 @@ export function SitePreview({
   slug,
   html,
   screensCount,
+  defaultViewport = 'desktop',
+  hideTabSwitch = false,
 }: {
   title: string;
   slug: string;
   html: string;
   screensCount: number;
+  defaultViewport?: ViewportMode;
+  hideTabSwitch?: boolean;
 }) {
-  const [viewport, setViewport] = useState<ViewportMode>('desktop');
+  const [viewport, setViewport] = useState<ViewportMode>(defaultViewport);
   const [tab, setTab] = useState<ViewTab>('preview');
   const [copied, setCopied] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
@@ -60,27 +64,23 @@ export function SitePreview({
   const frame = (
     <div
       className={cn(
-        'flex h-full flex-col overflow-hidden rounded-xl border border-white/[0.09] bg-card',
-        fullscreen && 'fixed inset-3 z-50 rounded-xl border-white/15 shadow-2xl',
+        'flex h-full min-h-0 flex-col overflow-hidden rounded-[20px] border border-border bg-surface-container lg:rounded-[24px]',
+        fullscreen && 'fixed inset-2 z-50 rounded-[20px] border-white/15 shadow-2xl',
       )}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] px-3 py-2">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
         <div className="flex min-w-0 items-center gap-2">
-          <div className="hidden gap-1.5 sm:flex" aria-hidden="true">
-            <span className="h-2 w-2 rounded-full bg-white/[0.14]" />
-            <span className="h-2 w-2 rounded-full bg-white/[0.14]" />
-            <span className="h-2 w-2 rounded-full bg-white/[0.14]" />
-          </div>
-          <div className="max-w-[180px] truncate rounded-md border border-white/[0.07] bg-background/60 px-2.5 py-1 font-mono text-[11px] text-white/50 sm:max-w-[240px]">
+          <div className="max-w-[160px] truncate rounded-xl border border-border bg-background/60 px-2.5 py-1 font-mono text-[11px] text-muted-foreground sm:max-w-[240px]">
             {slug || 'project.site'}
           </div>
-          <span className="hidden font-mono text-[11px] text-white/35 md:inline">
+          <span className="hidden text-xs text-muted-foreground md:inline">
             {screensCount} секц.
           </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          <div className="flex items-center rounded-md border border-white/[0.08] bg-background/60 p-0.5">
+          {!hideTabSwitch && (
+            <div className="flex items-center rounded-xl border border-border bg-background/60 p-0.5">
             <button
               type="button"
               onClick={() => setTab('preview')}
@@ -103,10 +103,11 @@ export function SitePreview({
               <Code2 className="h-3.5 w-3.5" />
               Код
             </button>
-          </div>
+            </div>
+          )}
 
           {tab === 'preview' && (
-            <div className="hidden items-center rounded-md border border-white/[0.08] bg-background/60 p-0.5 sm:flex">
+            <div className="hidden items-center rounded-xl border border-border bg-background/60 p-0.5 sm:flex">
               {(
                 [
                   { id: 'desktop', icon: Monitor, label: 'Десктоп' },
@@ -121,8 +122,8 @@ export function SitePreview({
                   title={label}
                   aria-label={label}
                   className={cn(
-                    'flex h-7 w-7 items-center justify-center rounded transition-colors',
-                    viewport === id ? 'bg-acid text-black' : 'text-white/50 hover:text-white',
+                    'flex h-8 w-8 items-center justify-center rounded-lg transition-colors',
+                    viewport === id ? 'bg-acid text-primary-foreground' : 'text-muted-foreground hover:text-foreground',
                   )}
                 >
                   <Icon className="h-3.5 w-3.5" />
@@ -136,18 +137,18 @@ export function SitePreview({
             onClick={() => void handleCopy()}
             title="Копировать HTML"
             aria-label="Копировать HTML"
-            className="inline-flex h-8 items-center gap-1 rounded-md border border-white/[0.08] px-2 text-xs text-white/65 transition-colors hover:border-white/25 hover:text-white"
+            className="m3-press inline-flex h-9 w-9 items-center justify-center rounded-xl border border-border text-muted-foreground hover:border-white/25 hover:text-foreground"
           >
-            {copied ? <Check className="h-3.5 w-3.5 text-acid" /> : <Copy className="h-3.5 w-3.5" />}
+            {copied ? <Check className="h-4 w-4 text-acid" /> : <Copy className="h-4 w-4" />}
           </button>
           <button
             type="button"
             onClick={handleDownload}
             title="Скачать HTML"
             aria-label="Скачать HTML"
-            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-white/[0.08] px-2.5 text-xs text-white/75 transition-colors hover:border-acid/50 hover:text-acid"
+            className="m3-press inline-flex h-9 items-center gap-1.5 rounded-xl border border-border px-2.5 text-xs font-medium text-foreground/85 hover:border-acid/50 hover:text-acid"
           >
-            <Download className="h-3.5 w-3.5" />
+            <Download className="h-4 w-4" />
             <span className="hidden sm:inline">.html</span>
           </button>
           <button
@@ -155,26 +156,26 @@ export function SitePreview({
             onClick={() => setFullscreen((v) => !v)}
             title={fullscreen ? 'Свернуть' : 'На весь экран'}
             aria-label={fullscreen ? 'Свернуть' : 'На весь экран'}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-white/[0.08] text-white/65 transition-colors hover:border-white/25 hover:text-white"
+            className="m3-press inline-flex h-9 w-9 items-center justify-center rounded-xl border border-border text-muted-foreground hover:border-white/25 hover:text-foreground"
           >
-            {fullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+            {fullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
           </button>
         </div>
       </div>
 
-      <div className="relative flex min-h-[520px] flex-1 justify-center overflow-auto bg-[#060608] p-3 sm:min-h-[600px]">
+      <div className="relative flex min-h-0 flex-1 justify-center overflow-auto bg-[#060608] p-2 sm:p-3">
         {tab === 'preview' ? (
           <iframe
             title={`Предпросмотр: ${title}`}
             srcDoc={html}
             sandbox="allow-scripts"
             className={cn(
-              'h-full min-h-[500px] w-full rounded-lg border border-white/10 bg-[#09090b] transition-[max-width] duration-200',
+              'h-full min-h-[380px] w-full rounded-xl border border-border bg-[#09090b] transition-[max-width] duration-200',
               widthClass,
             )}
           />
         ) : (
-          <pre className="w-full overflow-auto rounded-lg border border-white/10 bg-[#09090b] p-4 font-mono text-xs leading-relaxed text-white/80">
+          <pre className="w-full overflow-auto rounded-xl border border-border bg-[#09090b] p-4 font-mono text-xs leading-relaxed text-white/80">
             <code>{html}</code>
           </pre>
         )}

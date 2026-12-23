@@ -1,172 +1,515 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   ArrowLeft,
   Check,
+  CheckCircle2,
+  Code2,
+  Copy,
   Cpu,
+  Download,
+  Eye,
+  Globe,
   Loader2,
-  RefreshCw,
+  MessageSquare,
+  MoreVertical,
   Save,
+  Send,
   Sparkles,
-  Wand2,
+  Wrench,
+  XCircle,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import {
-  generateWithBuiltinEngine,
+  converseWithBuiltinEngine,
+  downloadHtmlFile,
   LAYOUT_OPTIONS,
   STARTER_TEMPLATES,
   type EngineType,
   type LayoutType,
 } from '@/lib/site-engine';
 import {
+  appendProjectMessage,
   createProjectRecord,
+  loadProjectMessages,
   updateProjectRecord,
   type ProjectRecord,
 } from '@/lib/projects';
-import { generateWithYandexGpt, type BackendConfigStatus } from './api';
+import { BottomSheet } from '@/components/android/bottom-sheet';
+import { triggerHaptic } from '@/lib/android-settings';
+import {
+  fetchConfigStatus,
+  generateWithAiProvider,
+  testAiProvider,
+  type BackendConfigStatus,
+  type ProviderTestResult,
+} from './api';
 import { SitePreview } from './site-preview';
 
 const BUILD_STEPS = [
-  'Анализирую описание проекта',
-  'Проектирую структуру и сетку',
-  'Собираю адаптивный интерфейс',
-  'Добавляю интерактив и стили',
+  'Читаю сообщение',
+  'Думаю над структурой',
+  'Собираю изменения',
+  'Обновляю предпросмотр',
 ];
+
+const ENGINE_LABEL: Record<EngineType, string> = {
+  ai: 'ИИ-студия',
+  yandexgpt: 'YandexGPT',
+  engine: 'Движок',
+};
+
+interface DiagnosticLogPayload {
+  action: 'generate' | 'test';
+  timestamp: string;
+  provider: EngineType;
+  layout?: LayoutType;
+  status?: number;
+  code?: string;
+  latencyMs?: number;
+  endpoint?: string;
+  folderId?: string;
+  model?: string;
+  message: string;
+  detail?: string;
+  attempts?: Array<{ endpoint: string; model: string; status: number; detail: string }>;
+  availableModels?: string[];
+}
+
+interface LocalChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  engine: EngineType;
+  didUpdateSite: boolean;
+  persisted: boolean;
+}
+
+type MobileTab = 'chat' | 'preview' | 'code';
+
+function downloadDiagnosticLog(payload: DiagnosticLogPayload) {
+  const lines = [
+    '=== Прототипика: диагностический лог ===',
+    `Дата (UTC): ${payload.timestamp}`,
+    `Действие: ${payload.action === 'test' ? 'Проверка сервера' : 'Чат / генерация сайта'}`,
+    `Режим: ${ENGINE_LABEL[payload.provider]} (${payload.provider})`,
+    payload.layout ? `Тип проекта: ${payload.layout}` : null,
+    payload.status !== undefined ? `HTTP статус: ${payload.status}` : null,
+    payload.code ? `Код: ${payload.code}` : null,
+    payload.latencyMs !== undefined ? `Время ответа: ${payload.latencyMs} мс` : null,
+    payload.endpoint ? `Адрес: ${payload.endpoint}` : null,
+    payload.folderId ? `Каталог: ${payload.folderId}` : null,
+    payload.model ? `Модель: ${payload.model}` : null,
+    '',
+    `Сообщение: ${payload.message}`,
+    payload.detail ? `Детали API: ${payload.detail}` : null,
+    payload.attempts && payload.attempts.length > 0
+      ? [
+          '',
+          '--- Попытки ---',
+          ...payload.attempts.map(
+            (att, i) =>
+              `${i + 1}. [${att.status}] ${att.endpoint} | ${att.model} | ${att.detail}`,
+          ),
+        ].join('\n')
+      : null,
+    payload.availableModels && payload.availableModels.length > 0
+      ? `\nДоступные модели: ${payload.availableModels.join(', ')}`
+      : null,
+    '',
+    'Примечание: ключи доступа и токены в лог не включаются.',
+  ].filter((line): line is string => line !== null);
+
+  const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const stamp = payload.timestamp.replace(/[:.]/g, '-');
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `prototypika-error-${stamp}.log`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+function makeTempId(): string {
+  return `msg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
 
 export function ProjectEditor({
   uid,
   initialProject,
   initialPrompt,
+  initialLayout,
   configStatus,
+  hapticsEnabled = true,
   onBack,
   onSaved,
+  onRequestSignIn,
 }: {
-  uid: string;
+  uid: string | null;
   initialProject: ProjectRecord | null;
   initialPrompt?: string;
+  initialLayout?: LayoutType;
   configStatus: BackendConfigStatus;
+  hapticsEnabled?: boolean;
   onBack: () => void;
   onSaved: (projectId: string) => void;
+  onRequestSignIn: () => void;
 }) {
+  const aiMaintenance = configStatus.maintenance?.ai ?? true;
+  const yandexMaintenance = configStatus.maintenance?.yandexgpt ?? true;
+
   const [projectId, setProjectId] = useState<string | null>(initialProject?.id ?? null);
   const [title, setTitle] = useState(initialProject?.title ?? '');
-  const [prompt, setPrompt] = useState(
-    initialProject?.prompt ?? initialPrompt ?? STARTER_TEMPLATES[0].prompt,
+  const [projectPrompt, setProjectPrompt] = useState(
+    initialProject?.prompt ?? initialPrompt ?? '',
   );
-  const [refinement, setRefinement] = useState('');
-  const [engine, setEngine] = useState<EngineType>(
-    initialProject?.engine ?? (configStatus.yandexConfigured ? 'yandexgpt' : 'engine'),
+  const [draft, setDraft] = useState(initialProject ? '' : initialPrompt ?? '');
+  const [engine, setEngine] = useState<EngineType>(() => {
+    const preferred =
+      initialProject?.engine ?? (configStatus.aiConfigured ? 'ai' : 'engine');
+    if (preferred === 'ai' && aiMaintenance) return 'engine';
+    if (preferred === 'yandexgpt' && yandexMaintenance) return 'engine';
+    return preferred;
+  });
+  const [layout, setLayout] = useState<LayoutType>(
+    initialProject?.layout ?? initialLayout ?? 'landing',
   );
-  const [layout, setLayout] = useState<LayoutType>(initialProject?.layout ?? 'landing');
   const [slug, setSlug] = useState(initialProject?.slug ?? 'project.site');
   const [html, setHtml] = useState(initialProject?.html ?? '');
   const [screensCount, setScreensCount] = useState(initialProject?.screensCount ?? 6);
+  const [mobileTab, setMobileTab] = useState<MobileTab>('chat');
+  const [previewHasUpdate, setPreviewHasUpdate] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+
+  const [messages, setMessages] = useState<LocalChatMessage[]>(() => {
+    if (initialProject) {
+      return [
+        {
+          id: 'welcome-existing',
+          role: 'assistant',
+          content: `Открыл проект «${initialProject.title}». Напиши, что поменять — цвета, тему, название или какие блоки добавить.`,
+          engine: 'engine',
+          didUpdateSite: false,
+          persisted: true,
+        },
+      ];
+    }
+    return [
+      {
+        id: 'welcome-new',
+        role: 'assistant',
+        content:
+          'Привет! Опиши идею — и я соберу живой сайт. Потом сможем прямо в чате менять дизайн, тему, тексты и добавлять секции.',
+        engine: 'engine',
+        didUpdateSite: false,
+        persisted: true,
+      },
+    ];
+  });
+  const [suggestions, setSuggestions] = useState<string[]>(
+    initialProject
+      ? ['Добавь отзывы', 'Сделай светлую тему', 'Добавь калькулятор стоимости']
+      : STARTER_TEMPLATES.map((t) => t.label),
+  );
+  const [isLoadingHistory, setIsLoadingHistory] = useState(
+    Boolean(initialProject?.id && uid),
+  );
   const [isGenerating, setIsGenerating] = useState(false);
   const [buildStep, setBuildStep] = useState(0);
   const [isSaving, setIsSaving] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [errorCode, setErrorCode] = useState<string | null>(null);
+  const [errorLog, setErrorLog] = useState<DiagnosticLogPayload | null>(null);
+  const [lastFailedInput, setLastFailedInput] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
+  const [isTesting, setIsTesting] = useState(false);
+  const [testResult, setTestResult] = useState<ProviderTestResult | null>(null);
+  const [copiedCode, setCopiedCode] = useState(false);
+
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const autoRanRef = useRef(false);
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [messages, isGenerating, errorLog, mobileTab]);
+
+  // Load persisted chat history for signed-in existing projects
+  useEffect(() => {
+    const existingId = initialProject?.id;
+    if (!existingId || !uid) {
+      setIsLoadingHistory(false);
+      return;
+    }
+    let cancelled = false;
+    setIsLoadingHistory(true);
+    loadProjectMessages(existingId, uid)
+      .then((loaded) => {
+        if (cancelled) return;
+        if (loaded.length > 0) {
+          setMessages(
+            loaded.map((m) => ({
+              id: m.id,
+              role: m.role,
+              content: m.content,
+              engine: m.engine,
+              didUpdateSite: m.didUpdateSite,
+              persisted: true,
+            })),
+          );
+        }
+      })
+      .catch(() => {
+        // Keep welcome message if history is unavailable
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingHistory(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [initialProject?.id, uid]);
 
   useEffect(() => {
     if (!isGenerating) return;
     setBuildStep(0);
     const id = setInterval(() => {
       setBuildStep((prev) => (prev < BUILD_STEPS.length - 1 ? prev + 1 : prev));
-    }, 900);
+    }, 800);
     return () => clearInterval(id);
   }, [isGenerating]);
 
-  const runGeneration = async (
-    targetEngine: EngineType,
-    isRefinement: boolean,
+  const sendChatMessage = async (
+    rawMessage: string,
+    targetEngine: EngineType = engine,
+    overrideLayout?: LayoutType,
   ) => {
-    const cleanPrompt = prompt.trim();
-    if (cleanPrompt.length < 3) {
-      setErrorMsg('Опишите будущий сайт хотя бы в нескольких словах.');
+    const text = rawMessage.trim();
+    if (!text || isGenerating) return;
+
+    if (
+      (targetEngine === 'ai' && aiMaintenance) ||
+      (targetEngine === 'yandexgpt' && yandexMaintenance)
+    ) {
+      toast.info(
+        `${ENGINE_LABEL[targetEngine]} временно на техработах — используйте «Движок».`,
+      );
+      setEngine('engine');
       return;
     }
 
-    setErrorMsg(null);
-    setErrorCode(null);
+    triggerHaptic(10, hapticsEnabled);
+    const activeLayout = overrideLayout ?? layout;
+    if (overrideLayout) setLayout(overrideLayout);
+
+    setErrorLog(null);
+    setLastFailedInput(null);
+    setDraft('');
     setIsGenerating(true);
 
+    const userMsg: LocalChatMessage = {
+      id: makeTempId(),
+      role: 'user',
+      content: text,
+      engine: targetEngine,
+      didUpdateSite: false,
+      persisted: false,
+    };
+    const nextHistory = [...messages, userMsg];
+    setMessages(nextHistory);
+
+    const effectivePrompt = projectPrompt.trim() || text;
+
     try {
-      let generated;
-      if (targetEngine === 'yandexgpt') {
-        generated = await generateWithYandexGpt({
-          prompt: cleanPrompt,
-          layout,
-          refinement: isRefinement ? refinement.trim() || undefined : undefined,
-          currentHtml: isRefinement && html ? html : undefined,
+      let assistantReply = '';
+      let nextSite:
+        | {
+            title: string;
+            slug: string;
+            html: string;
+            screensCount: number;
+            engine: EngineType;
+            layout: LayoutType;
+          }
+        | undefined;
+      let nextSuggestions: string[] = [];
+
+      if (targetEngine === 'ai' || targetEngine === 'yandexgpt') {
+        const res = await generateWithAiProvider({
+          provider: targetEngine,
+          prompt: effectivePrompt,
+          layout: activeLayout,
+          refinement: html ? text : undefined,
+          currentHtml: html || undefined,
+          messages: nextHistory
+            .filter((m) => m.id !== 'welcome-new' && m.id !== 'welcome-existing')
+            .slice(-10)
+            .map((m) => ({ role: m.role, content: m.content })),
         });
+        assistantReply = res.reply;
+        nextSite = res.site;
+        nextSuggestions = res.didUpdateSite
+          ? ['Сделай светлее', 'Добавь отзывы', 'Добавь контакты']
+          : ['Собери лендинг', 'Сделай магазин', 'Собери дашборд'];
       } else {
-        await new Promise((resolve) => setTimeout(resolve, 650));
-        generated = generateWithBuiltinEngine(
-          cleanPrompt,
-          layout,
-          isRefinement ? refinement.trim() || undefined : undefined,
-        );
+        await new Promise((resolve) => setTimeout(resolve, 360));
+        const res = converseWithBuiltinEngine({
+          message: text,
+          currentPrompt: effectivePrompt,
+          currentLayout: activeLayout,
+          currentTitle: title,
+          currentSlug: slug,
+          currentHtml: html,
+        });
+        assistantReply = res.reply;
+        nextSite = res.updatedSite;
+        nextSuggestions = res.suggestions;
+        setLayout(res.layout);
       }
 
-      const nextTitle = isRefinement && title.trim() ? title.trim() : generated.title;
-      setTitle(nextTitle);
-      setSlug(generated.slug);
-      setHtml(generated.html);
-      setScreensCount(generated.screensCount);
-      setEngine(targetEngine);
-      if (isRefinement) setRefinement('');
-
-      // Persist immediately to Firestore so the user never loses a generated result
-      const payload = {
-        title: nextTitle,
-        prompt: cleanPrompt,
+      const assistantMsg: LocalChatMessage = {
+        id: makeTempId(),
+        role: 'assistant',
+        content: assistantReply,
         engine: targetEngine,
-        layout,
-        slug: generated.slug,
-        html: generated.html,
-        screensCount: generated.screensCount,
+        didUpdateSite: Boolean(nextSite),
+        persisted: false,
       };
 
-      if (projectId) {
-        await updateProjectRecord(projectId, payload);
-        setDirty(false);
-        toast.success(
-          targetEngine === 'yandexgpt'
-            ? 'Сайт обновлён через YandexGPT и сохранён'
-            : 'Сайт пересобран движком и сохранён',
-        );
-      } else {
-        const createdId = await createProjectRecord(uid, payload);
-        setProjectId(createdId);
-        setDirty(false);
-        onSaved(createdId);
-        toast.success(
-          targetEngine === 'yandexgpt'
-            ? 'Сайт создан через YandexGPT и сохранён'
-            : 'Сайт собран встроенным движком и сохранён',
-        );
+      const fullMsgs = [...nextHistory, assistantMsg];
+      setMessages(fullMsgs);
+      setSuggestions(nextSuggestions);
+      setEngine(targetEngine);
+
+      if (nextSite) {
+        const nextTitle = nextSite.title || title || 'Новый проект';
+        const nextPrompt = projectPrompt.trim() || text;
+        setTitle(nextTitle);
+        setProjectPrompt(nextPrompt);
+        setSlug(nextSite.slug);
+        setHtml(nextSite.html);
+        setScreensCount(nextSite.screensCount);
+        setPreviewHasUpdate(true);
+
+        if (uid) {
+          const payload = {
+            title: nextTitle,
+            prompt: nextPrompt,
+            engine: targetEngine,
+            layout: nextSite.layout,
+            slug: nextSite.slug,
+            html: nextSite.html,
+            screensCount: nextSite.screensCount,
+          };
+
+          let activeProjectId = projectId;
+          if (activeProjectId) {
+            await updateProjectRecord(activeProjectId, payload);
+            setDirty(false);
+            toast.success('Сайт обновлён');
+          } else {
+            activeProjectId = await createProjectRecord(uid, payload);
+            setProjectId(activeProjectId);
+            setDirty(false);
+            onSaved(activeProjectId);
+            toast.success('Сайт создан и сохранён');
+          }
+
+          const toPersist = fullMsgs.filter(
+            (m) =>
+              !m.persisted &&
+              m.id !== 'welcome-new' &&
+              m.id !== 'welcome-existing',
+          );
+          for (const msg of toPersist) {
+            try {
+              await appendProjectMessage(activeProjectId, uid, {
+                role: msg.role,
+                content: msg.content,
+                engine: msg.engine,
+                didUpdateSite: msg.didUpdateSite,
+              });
+            } catch {
+              // Keep UI responsive
+            }
+          }
+          setMessages((prev) => prev.map((m) => ({ ...m, persisted: true })));
+        } else {
+          setDirty(true);
+          toast.success('Макет обновлён (откройте вкладку «Превью»)');
+        }
+      } else if (projectId && uid) {
+        try {
+          await appendProjectMessage(projectId, uid, {
+            role: userMsg.role,
+            content: userMsg.content,
+            engine: userMsg.engine,
+            didUpdateSite: false,
+          });
+          await appendProjectMessage(projectId, uid, {
+            role: assistantMsg.role,
+            content: assistantMsg.content,
+            engine: assistantMsg.engine,
+            didUpdateSite: false,
+          });
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === userMsg.id || m.id === assistantMsg.id
+                ? { ...m, persisted: true }
+                : m,
+            ),
+          );
+        } catch {
+          // Ignore single log failure
+        }
       }
     } catch (error) {
-      const err = error as Error & { code?: string };
-      setErrorMsg(err.message || 'Не удалось собрать сайт.');
-      setErrorCode(err.code ?? null);
+      const err = error as Error & { code?: string; status?: number };
+      setLastFailedInput(text);
+      setErrorLog({
+        action: 'generate',
+        timestamp: new Date().toISOString(),
+        provider: targetEngine,
+        layout: activeLayout,
+        status: err.status,
+        code: err.code,
+        message: err.message || 'Не удалось получить ответ.',
+      });
     } finally {
       setIsGenerating(false);
     }
   };
 
-  const handleSaveTitleOrChanges = async () => {
+  // Auto-run prompt if launched directly from Home / Templates
+  useEffect(() => {
+    if (
+      !autoRanRef.current &&
+      !initialProject &&
+      initialPrompt &&
+      initialPrompt.trim().length > 0
+    ) {
+      autoRanRef.current = true;
+      void sendChatMessage(initialPrompt, 'engine', initialLayout);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleSave = async () => {
     if (!html) {
-      toast.error('Сначала создайте сайт');
+      toast.error('Сначала соберите сайт в чате');
       return;
     }
+    if (!uid) {
+      onRequestSignIn();
+      return;
+    }
+    triggerHaptic(10, hapticsEnabled);
     setIsSaving(true);
     try {
       const payload = {
         title: title.trim() || 'Новый проект',
-        prompt: prompt.trim() || 'Описание проекта',
+        prompt: projectPrompt.trim() || 'Описание проекта',
         engine,
         layout,
         slug: slug || 'project.site',
@@ -181,7 +524,7 @@ export function ProjectEditor({
         onSaved(createdId);
       }
       setDirty(false);
-      toast.success('Изменения сохранены');
+      toast.success('Сохранено в облако');
     } catch (error) {
       toast.error('Не удалось сохранить проект', {
         description: error instanceof Error ? error.message : 'Попробуйте снова',
@@ -191,378 +534,676 @@ export function ProjectEditor({
     }
   };
 
-  const showYandexWarning = engine === 'yandexgpt' && !configStatus.yandexConfigured;
+  const handleTestServer = async () => {
+    triggerHaptic(8, hapticsEnabled);
+    setIsTesting(true);
+    setTestResult(null);
+    const startedAt = Date.now();
+    try {
+      if (engine === 'engine') {
+        await fetchConfigStatus();
+        setTestResult({
+          ok: true,
+          provider: 'engine',
+          status: 200,
+          latencyMs: Date.now() - startedAt,
+          endpoint: '/api/config-status',
+          reply: 'Сервер доступен, встроенный движок работает.',
+        });
+        toast.success('Проверка пройдена');
+      } else {
+        const result = await testAiProvider(engine);
+        setTestResult(result);
+        if (result.ok) {
+          toast.success(`${ENGINE_LABEL[engine]} отвечает (${result.latencyMs} мс)`);
+        } else {
+          toast.error(`${ENGINE_LABEL[engine]} вернул ошибку (${result.status || 'сеть'})`);
+        }
+      }
+    } finally {
+      setIsTesting(false);
+    }
+  };
 
-  return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.07] pb-4">
-        <div className="flex min-w-0 items-center gap-3">
+  const handleCopyCode = async () => {
+    if (!html) return;
+    try {
+      await navigator.clipboard.writeText(html);
+      setCopiedCode(true);
+      toast.success('HTML-код скопирован');
+      setTimeout(() => setCopiedCode(false), 1800);
+    } catch {
+      toast.error('Не удалось скопировать код');
+    }
+  };
+
+  const handleSuggestionClick = (label: string) => {
+    const template = STARTER_TEMPLATES.find((t) => t.label === label);
+    if (template) {
+      void sendChatMessage(template.prompt, engine, template.layout);
+      return;
+    }
+    void sendChatMessage(label, engine);
+  };
+
+  const chatPane = (
+    <div className="flex h-full min-h-0 flex-col bg-background lg:rounded-[24px] lg:border lg:border-border lg:bg-surface-container">
+      {/* Compact Engine Row (Desktop & Mobile) */}
+      <div className="shrink-0 space-y-2 border-b border-border px-3 py-2.5">
+        <div className="grid grid-cols-3 gap-1.5">
           <button
             type="button"
-            onClick={onBack}
-            className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-md border border-white/10 px-3 text-xs text-white/75 transition-colors hover:border-white/25 hover:text-white"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            К проектам
-          </button>
-          <input
-            type="text"
-            value={title}
-            onChange={(e) => {
-              setTitle(e.target.value);
-              setDirty(true);
+            disabled={aiMaintenance}
+            onClick={() => {
+              if (!aiMaintenance) setEngine('ai');
             }}
-            placeholder="Название проекта"
-            maxLength={120}
-            className="h-9 min-w-[160px] flex-1 rounded-md border border-transparent bg-transparent px-2 text-base font-semibold text-white placeholder:text-white/30 hover:border-white/10 focus:border-acid/50 focus:bg-card focus:outline-none sm:min-w-[260px]"
-          />
-        </div>
-
-        <div className="flex items-center gap-2">
-          <span
             className={cn(
-              'hidden items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.12em] sm:inline-flex',
-              engine === 'yandexgpt'
-                ? 'border-acid/40 bg-acid/10 text-acid'
-                : 'border-white/15 bg-white/[0.04] text-white/70',
+              'm3-press flex min-h-[42px] flex-col items-center justify-center rounded-xl border px-2 py-1 text-xs font-medium',
+              aiMaintenance
+                ? 'cursor-not-allowed border-amber-400/20 bg-amber-400/[0.04] text-muted-foreground'
+                : engine === 'ai'
+                  ? 'border-acid bg-acid/12 text-foreground'
+                  : 'border-border bg-background/50 text-muted-foreground',
             )}
           >
-            {engine === 'yandexgpt' ? 'YandexGPT' : 'Встроенный движок'}
-          </span>
-          {html && (
+            <span className="inline-flex items-center gap-1">
+              {aiMaintenance ? (
+                <Wrench className="h-3 w-3 text-amber-400" />
+              ) : (
+                <Sparkles className="h-3 w-3 text-acid" />
+              )}
+              ИИ
+            </span>
+            {aiMaintenance && (
+              <span className="text-[10px] leading-tight text-amber-300/85">
+                Техработы
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic(8, hapticsEnabled);
+              setEngine('engine');
+            }}
+            className={cn(
+              'm3-press flex min-h-[42px] flex-col items-center justify-center rounded-xl border px-2 py-1 text-xs font-medium',
+              engine === 'engine'
+                ? 'border-acid bg-acid/12 text-foreground'
+                : 'border-border bg-background/50 text-muted-foreground',
+            )}
+          >
+            <span className="inline-flex items-center gap-1">
+              <Cpu className="h-3.5 w-3.5 text-acid" />
+              Движок
+            </span>
+            <span className="text-[10px] leading-tight text-acid/90">
+              Работает
+            </span>
+          </button>
+
+          <button
+            type="button"
+            disabled={yandexMaintenance}
+            onClick={() => {
+              if (!yandexMaintenance) setEngine('yandexgpt');
+            }}
+            className={cn(
+              'm3-press flex min-h-[42px] flex-col items-center justify-center rounded-xl border px-2 py-1 text-xs font-medium',
+              yandexMaintenance
+                ? 'cursor-not-allowed border-amber-400/20 bg-amber-400/[0.04] text-muted-foreground'
+                : engine === 'yandexgpt'
+                  ? 'border-acid bg-acid/12 text-foreground'
+                  : 'border-border bg-background/50 text-muted-foreground',
+            )}
+          >
+            <span className="inline-flex items-center gap-1">
+              {yandexMaintenance ? (
+                <Wrench className="h-3 w-3 text-amber-400" />
+              ) : (
+                <Globe className="h-3 w-3 text-acid" />
+              )}
+              Yandex
+            </span>
+            {yandexMaintenance && (
+              <span className="text-[10px] leading-tight text-amber-300/85">
+                Техработы
+              </span>
+            )}
+          </button>
+        </div>
+
+        {testResult &&
+          (testResult.ok ? (
+            <div className="flex items-center justify-between rounded-xl bg-acid/10 px-3 py-2 text-xs text-foreground">
+              <span className="inline-flex items-center gap-1.5">
+                <CheckCircle2 className="h-3.5 w-3.5 text-acid" />
+                {ENGINE_LABEL[testResult.provider]}: OK
+              </span>
+              <span className="font-mono text-[11px] text-muted-foreground">
+                {testResult.latencyMs} мс
+              </span>
+            </div>
+          ) : (
+            <div className="rounded-xl border border-destructive/40 bg-destructive/10 p-3 text-xs">
+              <div className="flex items-start gap-2">
+                <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
+                <div className="min-w-0 flex-1">
+                  <p className="font-semibold text-foreground">
+                    Ай-ой! Похоже, произошла ошибка!
+                  </p>
+                  <p className="mt-0.5 text-muted-foreground">
+                    Если вы — проверенный разработчик — можете посмотреть лог!
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      downloadDiagnosticLog({
+                        action: 'test',
+                        timestamp: new Date().toISOString(),
+                        provider: testResult.provider,
+                        status: testResult.status,
+                        latencyMs: testResult.latencyMs,
+                        endpoint: testResult.endpoint,
+                        folderId: testResult.folderId,
+                        model: testResult.model,
+                        message:
+                          testResult.error ||
+                          `Ошибка проверки (${testResult.status || 'сеть'})`,
+                        detail: testResult.detail,
+                        attempts: testResult.attempts,
+                        availableModels: testResult.availableModels,
+                      })
+                    }
+                    className="m3-press mt-2 inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/20 bg-white/5 px-3 text-xs font-medium text-foreground"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Скачать лог
+                  </button>
+                </div>
+              </div>
+            </div>
+          ))}
+      </div>
+
+      {/* Scrollable Chat Timeline */}
+      <div className="flex-1 space-y-3 overflow-y-auto px-3.5 py-4">
+        {isLoadingHistory ? (
+          <div className="flex items-center justify-center py-8 text-sm text-muted-foreground">
+            <Loader2 className="mr-2 h-4 w-4 animate-spin text-acid" />
+            Загружаю переписку…
+          </div>
+        ) : (
+          messages.map((msg) => (
+            <div
+              key={msg.id}
+              className={cn(
+                'flex flex-col',
+                msg.role === 'user' ? 'items-end' : 'items-start',
+              )}
+            >
+              <div
+                className={cn(
+                  'max-w-[88%] rounded-[20px] px-4 py-3 text-[14px] leading-relaxed',
+                  msg.role === 'user'
+                    ? 'rounded-br-md bg-primary text-primary-foreground font-medium'
+                    : 'rounded-bl-md border border-border bg-surface-container text-foreground lg:bg-background/80',
+                )}
+              >
+                {msg.role === 'assistant' && (
+                  <div className="mb-1 flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+                    <span>{ENGINE_LABEL[msg.engine]}</span>
+                    {msg.didUpdateSite && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-acid">сайт обновлён</span>
+                      </>
+                    )}
+                  </div>
+                )}
+                <p className="whitespace-pre-wrap break-words">{msg.content}</p>
+                {msg.role === 'assistant' && msg.didUpdateSite && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic(8, hapticsEnabled);
+                      setPreviewHasUpdate(false);
+                      setMobileTab('preview');
+                    }}
+                    className="m3-press mt-2.5 inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-acid/15 px-3 text-xs font-semibold text-acid lg:hidden"
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    Открыть превью
+                  </button>
+                )}
+              </div>
+            </div>
+          ))
+        )}
+
+        {isGenerating && (
+          <div className="flex items-start">
+            <div className="rounded-[20px] rounded-bl-md border border-acid/30 bg-surface-container px-4 py-3 text-sm">
+              <div className="flex items-center gap-2 font-medium text-acid">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                {ENGINE_LABEL[engine]} собирает…
+              </div>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {BUILD_STEPS[buildStep]}
+              </p>
+            </div>
+          </div>
+        )}
+
+        {errorLog && (
+          <div className="rounded-2xl border border-destructive/40 bg-destructive/10 p-3.5 text-sm">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
+              <div className="min-w-0">
+                <p className="font-semibold text-foreground">
+                  Ай-ой! Похоже, произошла ошибка!
+                </p>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  Если вы — проверенный разработчик — можете посмотреть лог!
+                </p>
+              </div>
+            </div>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => downloadDiagnosticLog(errorLog)}
+                className="m3-press inline-flex h-10 items-center gap-1.5 rounded-xl border border-white/20 bg-white/5 px-3.5 text-xs font-medium text-foreground"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Скачать лог
+              </button>
+              {lastFailedInput && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEngine('engine');
+                    void sendChatMessage(lastFailedInput, 'engine');
+                  }}
+                  className="m3-press inline-flex h-10 items-center gap-1.5 rounded-xl bg-surface-high px-3.5 text-xs font-medium text-foreground"
+                >
+                  <Cpu className="h-3.5 w-3.5 text-acid" />
+                  Обсудить с Движком
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+        <div ref={chatEndRef} />
+      </div>
+
+      {/* Swipeable Suggestions + Sticky Bottom Composer */}
+      <div className="shrink-0 space-y-2 border-t border-border bg-surface-container/95 px-3 pt-2.5 pb-[calc(10px+env(safe-area-inset-bottom,0px))] backdrop-blur lg:rounded-b-[24px] lg:bg-transparent lg:pb-3">
+        {suggestions.length > 0 && !isGenerating && (
+          <div className="no-scrollbar flex gap-1.5 overflow-x-auto pb-0.5">
+            {suggestions.map((item) => (
+              <button
+                key={item}
+                type="button"
+                onClick={() => handleSuggestionClick(item)}
+                className="m3-press min-h-[36px] shrink-0 whitespace-nowrap rounded-full border border-border bg-background/80 px-3.5 text-xs font-medium text-foreground/85 hover:border-acid/50 hover:text-acid"
+              >
+                {item}
+              </button>
+            ))}
+          </div>
+        )}
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void sendChatMessage(draft, engine);
+          }}
+          className="flex items-end gap-2"
+        >
+          <textarea
+            rows={1}
+            value={draft}
+            maxLength={2000}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                void sendChatMessage(draft, engine);
+              }
+            }}
+            placeholder={
+              html
+                ? 'Что изменить? «светлая тема», «добавь отзывы»…'
+                : 'Опиши сайт или напиши «привет»…'
+            }
+            className="max-h-28 min-h-[48px] flex-1 resize-none rounded-2xl border border-border bg-background px-4 py-3 text-[15px] leading-snug text-foreground placeholder:text-muted-foreground/70 focus:border-acid/60 focus:outline-none focus:ring-2 focus:ring-acid/20"
+          />
+          <button
+            type="submit"
+            disabled={isGenerating || draft.trim().length === 0}
+            aria-label="Отправить сообщение"
+            className="m3-press flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-primary text-primary-foreground disabled:pointer-events-none disabled:opacity-40"
+          >
+            {isGenerating ? (
+              <Loader2 className="h-5 w-5 animate-spin" />
+            ) : (
+              <Send className="h-5 w-5" />
+            )}
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+
+  const emptyPreview = (
+    <div className="flex h-full min-h-[360px] flex-col items-center justify-center rounded-[24px] border border-dashed border-border bg-surface-container/60 p-6 text-center">
+      <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-acid/15 text-acid">
+        <Eye className="h-5 w-5" />
+      </div>
+      <h2 className="mt-4 text-lg font-semibold text-foreground">
+        Здесь появится живой сайт
+      </h2>
+      <p className="mt-2 max-w-sm text-sm leading-relaxed text-muted-foreground">
+        Напиши сообщение в чат — <strong>{ENGINE_LABEL[engine]}</strong> соберёт
+        интерактивный макет и обновит предпросмотр.
+      </p>
+      <button
+        type="button"
+        onClick={() => {
+          setMobileTab('chat');
+          void sendChatMessage(STARTER_TEMPLATES[0].prompt, 'engine', 'landing');
+        }}
+        className="m3-press mt-5 inline-flex h-12 items-center gap-2 rounded-2xl bg-primary px-5 text-sm font-semibold text-primary-foreground"
+      >
+        <Cpu className="h-4 w-4" />
+        Собрать пример «Кофейня»
+      </button>
+    </div>
+  );
+
+  return (
+    <div className="flex h-[100dvh] flex-col bg-background text-foreground">
+      {/* Compact Android Top App Bar (56px) */}
+      <header className="shrink-0 border-b border-border bg-surface-container/95 backdrop-blur-md pt-safe">
+        <div className="flex h-14 items-center justify-between gap-2 px-2 sm:px-4">
+          <div className="flex min-w-0 flex-1 items-center gap-1">
             <button
               type="button"
-              onClick={() => void handleSaveTitleOrChanges()}
-              disabled={isSaving || (!dirty && Boolean(projectId))}
-              className="inline-flex h-9 items-center gap-1.5 rounded-md border border-white/15 px-3 text-xs font-medium text-white/85 transition-colors hover:border-acid/50 hover:text-acid disabled:opacity-45"
+              onClick={() => {
+                triggerHaptic(8, hapticsEnabled);
+                onBack();
+              }}
+              aria-label="Назад"
+              className="m3-press flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-foreground hover:bg-white/[0.06]"
             >
-              {isSaving ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : dirty || !projectId ? (
-                <Save className="h-3.5 w-3.5" />
-              ) : (
-                <Check className="h-3.5 w-3.5 text-acid" />
-              )}
-              {dirty || !projectId ? 'Сохранить' : 'Сохранено'}
+              <ArrowLeft className="h-5 w-5" />
             </button>
+            <input
+              type="text"
+              value={title}
+              onChange={(e) => {
+                setTitle(e.target.value);
+                setDirty(true);
+              }}
+              placeholder="Новый сайт"
+              maxLength={120}
+              className="h-10 min-w-0 flex-1 rounded-xl bg-transparent px-2 text-[16px] font-semibold text-foreground placeholder:text-muted-foreground/70 focus:bg-background focus:outline-none focus:ring-1 focus:ring-acid/40"
+            />
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1">
+            {html && (
+              <button
+                type="button"
+                onClick={() => void handleSave()}
+                disabled={isSaving || (Boolean(uid) && !dirty && Boolean(projectId))}
+                className="m3-press inline-flex h-10 items-center gap-1.5 rounded-full bg-surface-high px-3.5 text-xs font-semibold text-foreground hover:text-acid disabled:opacity-50"
+              >
+                {isSaving ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : !uid || dirty || !projectId ? (
+                  <Save className="h-3.5 w-3.5 text-acid" />
+                ) : (
+                  <Check className="h-3.5 w-3.5 text-acid" />
+                )}
+                <span className="hidden sm:inline">
+                  {!uid ? 'Сохранить' : dirty || !projectId ? 'Сохранить' : 'Сохранено'}
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic(8, hapticsEnabled);
+                setSettingsOpen(true);
+              }}
+              aria-label="Параметры и действия"
+              className="m3-press flex h-11 w-11 items-center justify-center rounded-full text-foreground hover:bg-white/[0.06]"
+            >
+              <MoreVertical className="h-5 w-5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Mobile Material 3 Segmented Tab Bar (44px) */}
+        <div
+          className="grid h-11 grid-cols-3 border-t border-border/60 lg:hidden"
+          role="tablist"
+          aria-label="Режим студии"
+        >
+          {(
+            [
+              { id: 'chat', label: 'Чат', icon: MessageSquare },
+              { id: 'preview', label: 'Превью', icon: Eye },
+              { id: 'code', label: 'Код', icon: Code2 },
+            ] as const
+          ).map(({ id, label, icon: Icon }) => {
+            const active = mobileTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => {
+                  triggerHaptic(8, hapticsEnabled);
+                  setMobileTab(id);
+                  if (id === 'preview') setPreviewHasUpdate(false);
+                }}
+                className={cn(
+                  'relative flex h-full items-center justify-center gap-1.5 text-[13px] font-semibold transition-colors',
+                  active ? 'text-acid' : 'text-muted-foreground',
+                )}
+              >
+                <Icon className="h-4 w-4" />
+                <span>{label}</span>
+                {id === 'preview' && previewHasUpdate && !active && (
+                  <span
+                    className="h-2 w-2 rounded-full bg-acid"
+                    aria-label="Есть обновления"
+                  />
+                )}
+                {active && (
+                  <span className="absolute bottom-0 left-4 right-4 h-[3px] rounded-t-full bg-acid" />
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </header>
+
+      {/* Main Content Area: Single Tab on Mobile, Split View on Tablet/Desktop */}
+      <div className="min-h-0 flex-1 overflow-hidden lg:p-4">
+        {/* Mobile Active View */}
+        <div className="h-full lg:hidden">
+          {mobileTab === 'chat' && chatPane}
+          {mobileTab === 'preview' && (
+            <div className="h-full p-2.5 pb-safe">
+              {html ? (
+                <SitePreview
+                  title={title || 'Проект'}
+                  slug={slug}
+                  html={html}
+                  screensCount={screensCount}
+                  defaultViewport="mobile"
+                  hideTabSwitch
+                />
+              ) : (
+                emptyPreview
+              )}
+            </div>
           )}
+          {mobileTab === 'code' && (
+            <div className="flex h-full flex-col p-2.5 pb-safe">
+              {html ? (
+                <div className="flex h-full flex-col overflow-hidden rounded-[20px] border border-border bg-surface-container">
+                  <div className="flex items-center justify-between border-b border-border px-3 py-2">
+                    <span className="truncate font-mono text-xs text-muted-foreground">
+                      {slug || 'project.site'}.html
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyCode()}
+                        className="m3-press inline-flex h-9 items-center gap-1.5 rounded-xl bg-surface-high px-3 text-xs font-medium text-foreground"
+                      >
+                        {copiedCode ? (
+                          <Check className="h-3.5 w-3.5 text-acid" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                        Копия
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          downloadHtmlFile(title || 'Проект', html);
+                          toast.success('HTML-файл скачан');
+                        }}
+                        className="m3-press inline-flex h-9 items-center gap-1.5 rounded-xl bg-surface-high px-3 text-xs font-medium text-foreground"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        .html
+                      </button>
+                    </div>
+                  </div>
+                  <pre className="flex-1 overflow-auto bg-[#060608] p-3.5 font-mono text-xs leading-relaxed text-white/85">
+                    <code>{html}</code>
+                  </pre>
+                </div>
+              ) : (
+                emptyPreview
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Tablet / Desktop 2-Pane Split View */}
+        <div className="hidden h-full grid-cols-[410px_1fr] gap-4 lg:grid">
+          <div className="min-h-0">{chatPane}</div>
+          <div className="min-h-0">
+            {html ? (
+              <SitePreview
+                title={title || 'Проект'}
+                slug={slug}
+                html={html}
+                screensCount={screensCount}
+                defaultViewport="desktop"
+              />
+            ) : (
+              emptyPreview
+            )}
+          </div>
         </div>
       </div>
 
-      <div className="grid gap-5 lg:grid-cols-[380px_1fr]">
-        <div className="space-y-4">
-          {/* Engine Switcher */}
-          <div className="rounded-xl border border-white/[0.09] bg-card p-4">
-            <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-white/45">
-              Режим создания
-            </p>
-            <div className="mt-3 grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setEngine('yandexgpt');
-                  setErrorMsg(null);
-                  setErrorCode(null);
-                }}
-                aria-pressed={engine === 'yandexgpt'}
-                className={cn(
-                  'flex flex-col items-start rounded-lg border p-3 text-left transition-colors',
-                  engine === 'yandexgpt'
-                    ? 'border-acid bg-acid/10 text-white'
-                    : 'border-white/10 bg-background/50 text-white/65 hover:border-white/25 hover:text-white',
-                )}
-              >
-                <div className="flex w-full items-center justify-between gap-1">
-                  <Sparkles className={cn('h-4 w-4', engine === 'yandexgpt' ? 'text-acid' : 'text-white/50')} />
-                  <span
-                    className={cn(
-                      'h-1.5 w-1.5 rounded-full',
-                      configStatus.yandexConfigured ? 'bg-acid' : 'bg-amber-400',
-                    )}
-                    title={
-                      configStatus.yandexConfigured
-                        ? 'YandexGPT подключён'
-                        : 'Нужно добавить Secrets'
-                    }
-                  />
-                </div>
-                <span className="mt-2 text-sm font-semibold">YandexGPT</span>
-                <span className="mt-0.5 text-[11px] text-white/50">
-                  Нейросеть через API
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setEngine('engine');
-                  setErrorMsg(null);
-                  setErrorCode(null);
-                }}
-                aria-pressed={engine === 'engine'}
-                className={cn(
-                  'flex flex-col items-start rounded-lg border p-3 text-left transition-colors',
-                  engine === 'engine'
-                    ? 'border-acid bg-acid/10 text-white'
-                    : 'border-white/10 bg-background/50 text-white/65 hover:border-white/25 hover:text-white',
-                )}
-              >
-                <Cpu className={cn('h-4 w-4', engine === 'engine' ? 'text-acid' : 'text-white/50')} />
-                <span className="mt-2 text-sm font-semibold">Движок</span>
-                <span className="mt-0.5 text-[11px] text-white/50">
-                  Быстро, без токенов
-                </span>
-              </button>
+      {/* Editor Actions & Settings Bottom Sheet */}
+      <BottomSheet
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        title="Настройки проекта"
+        description={slug || 'Новый прототип'}
+      >
+        <div className="space-y-5">
+          <div>
+            <div className="mb-2 text-xs font-semibold text-muted-foreground">
+              Формат сайта
             </div>
-
-            {showYandexWarning && (
-              <div className="mt-3 rounded-lg border border-amber-400/30 bg-amber-400/[0.07] p-3 text-xs leading-relaxed text-amber-200/90">
-                {configStatus.configIssue ? (
-                  <>
-                    {configStatus.configIssue} Либо выберите «Движок» для мгновенной сборки.
-                  </>
-                ) : (
-                  <>
-                    Для вызова YandexGPT добавьте переменные{' '}
-                    <code className="font-mono text-[11px]">YANDEX_API_KEY</code> и{' '}
-                    <code className="font-mono text-[11px]">YANDEX_FOLDER_ID</code> в{' '}
-                    <strong>Secrets</strong>. Либо выберите «Движок» для мгновенной сборки.
-                  </>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Prompt & Layout Controls */}
-          <div className="rounded-xl border border-white/[0.09] bg-card p-4">
-            <label
-              htmlFor="editor-prompt"
-              className="font-mono text-[11px] uppercase tracking-[0.18em] text-white/45"
-            >
-              Описание сайта
-            </label>
-            <textarea
-              id="editor-prompt"
-              rows={4}
-              value={prompt}
-              maxLength={2000}
-              onChange={(e) => {
-                setPrompt(e.target.value);
-                setDirty(true);
-              }}
-              placeholder="Опишите бренд, разделы, стиль и ключевые функции..."
-              className="mt-2 w-full resize-none rounded-md border border-white/10 bg-background/70 px-3 py-2.5 text-sm text-white placeholder:text-white/30 focus:border-acid/60 focus:outline-none focus:ring-1 focus:ring-acid/40"
-            />
-
-            <div className="mt-2 flex flex-wrap gap-1.5">
-              {STARTER_TEMPLATES.map((tpl) => (
-                <button
-                  key={tpl.id}
-                  type="button"
-                  onClick={() => {
-                    setPrompt(tpl.prompt);
-                    setLayout(tpl.layout);
-                    setDirty(true);
-                  }}
-                  className="rounded-full border border-white/10 px-2.5 py-0.5 text-[11px] text-white/60 transition-colors hover:border-acid/50 hover:text-white"
-                >
-                  {tpl.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="mt-4">
-              <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-white/45">
-                Тип проекта
-              </p>
-              <div className="mt-2 grid grid-cols-2 gap-1.5">
-                {LAYOUT_OPTIONS.map((opt) => (
+            <div className="grid grid-cols-2 gap-2">
+              {LAYOUT_OPTIONS.map((opt) => {
+                const active = layout === opt.id;
+                return (
                   <button
                     key={opt.id}
                     type="button"
                     onClick={() => {
+                      triggerHaptic(8, hapticsEnabled);
                       setLayout(opt.id);
                       setDirty(true);
                     }}
                     className={cn(
-                      'rounded-md border px-2.5 py-2 text-left transition-colors',
-                      layout === opt.id
-                        ? 'border-acid/60 bg-acid/10 text-white'
-                        : 'border-white/[0.08] bg-background/50 text-white/60 hover:border-white/25 hover:text-white',
+                      'm3-press min-h-[48px] rounded-2xl border px-3 text-left text-sm font-medium',
+                      active
+                        ? 'border-acid bg-acid/12 text-foreground'
+                        : 'border-border bg-background/60 text-muted-foreground hover:text-foreground',
                     )}
                   >
-                    <div className="text-xs font-medium">{opt.label}</div>
-                    <div className="mt-0.5 text-[10px] text-white/40">{opt.hint}</div>
+                    {opt.label}
                   </button>
-                ))}
-              </div>
+                );
+              })}
             </div>
-
-            <button
-              type="button"
-              onClick={() => void runGeneration(engine, false)}
-              disabled={isGenerating || prompt.trim().length < 3}
-              className="mt-4 flex h-10 w-full items-center justify-center gap-2 rounded-md bg-primary px-4 text-sm font-semibold text-primary-foreground transition-colors hover:bg-acid/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-acid/60 disabled:pointer-events-none disabled:opacity-45"
-            >
-              {isGenerating ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  Собираю сайт…
-                </>
-              ) : html ? (
-                <>
-                  <RefreshCw className="h-4 w-4" />
-                  Пересобрать ({engine === 'yandexgpt' ? 'YandexGPT' : 'Движок'})
-                </>
-              ) : (
-                <>
-                  <Sparkles className="h-4 w-4" />
-                  Создать сайт ({engine === 'yandexgpt' ? 'YandexGPT' : 'Движок'})
-                </>
-              )}
-            </button>
-
-            {errorMsg && (
-              <div className="mt-3 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-xs leading-relaxed text-destructive">
-                <div className="flex items-start gap-2">
-                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                  <span>{errorMsg}</span>
-                </div>
-                {(errorCode === 'MISSING_CONFIG' ||
-                  errorCode === 'MISSING_FOLDER_ID' ||
-                  engine === 'yandexgpt') && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEngine('engine');
-                      void runGeneration('engine', false);
-                    }}
-                    className="mt-2.5 inline-flex h-7 items-center gap-1.5 rounded-md border border-acid/50 bg-acid/10 px-2.5 text-[11px] font-medium text-acid hover:bg-acid/20"
-                  >
-                    <Cpu className="h-3 w-3" />
-                    Собрать встроенным движком
-                  </button>
-                )}
-              </div>
-            )}
           </div>
 
-          {/* Iterative Refinement */}
-          {html && (
-            <div className="rounded-xl border border-white/[0.09] bg-card p-4">
-              <label
-                htmlFor="editor-refine"
-                className="flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.18em] text-white/45"
-              >
-                <Wand2 className="h-3.5 w-3.5 text-acid" />
-                Точечная доработка
-              </label>
-              <textarea
-                id="editor-refine"
-                rows={2}
-                value={refinement}
-                maxLength={1000}
-                onChange={(e) => setRefinement(e.target.value)}
-                placeholder="Например: добавь блок с отзывами и калькулятор стоимости"
-                className="mt-2 w-full resize-none rounded-md border border-white/10 bg-background/70 px-3 py-2 text-sm text-white placeholder:text-white/30 focus:border-acid/60 focus:outline-none focus:ring-1 focus:ring-acid/40"
-              />
-              <button
-                type="button"
-                onClick={() => void runGeneration(engine, true)}
-                disabled={isGenerating || refinement.trim().length < 3}
-                className="mt-2.5 flex h-9 w-full items-center justify-center gap-2 rounded-md border border-acid/45 bg-acid/10 px-3 text-xs font-semibold text-acid transition-colors hover:bg-acid/20 disabled:pointer-events-none disabled:opacity-40"
-              >
-                <Wand2 className="h-3.5 w-3.5" />
-                Применить правки
-              </button>
-            </div>
-          )}
-        </div>
+          <div className="space-y-1.5 border-t border-border pt-3">
+            <button
+              type="button"
+              onClick={() => {
+                setSettingsOpen(false);
+                void handleTestServer();
+              }}
+              disabled={isTesting}
+              className="m3-press flex min-h-[52px] w-full items-center gap-3 rounded-2xl px-3.5 text-left text-[15px] font-medium text-foreground hover:bg-white/[0.06]"
+            >
+              {isTesting ? (
+                <Loader2 className="h-5 w-5 animate-spin text-acid" />
+              ) : (
+                <Activity className="h-5 w-5 text-acid" />
+              )}
+              Проверка сервера
+            </button>
 
-        {/* Live Result Preview */}
-        <div className="min-w-0">
-          {isGenerating ? (
-            <div className="flex min-h-[560px] flex-col items-center justify-center rounded-xl border border-white/[0.09] bg-card p-8">
-              <div className="w-full max-w-xs space-y-3">
-                <p className="mb-4 text-center font-mono text-[11px] uppercase tracking-[0.2em] text-acid">
-                  {engine === 'yandexgpt' ? 'YandexGPT генерирует сайт' : 'Встроенный движок собирает сайт'}
-                </p>
-                {BUILD_STEPS.map((label, i) => (
-                  <div
-                    key={label}
-                    className={cn(
-                      'flex items-center gap-3 text-sm transition-colors',
-                      i === buildStep
-                        ? 'text-white'
-                        : i < buildStep
-                          ? 'text-white/50'
-                          : 'text-white/25',
-                    )}
-                  >
-                    <span
-                      className={cn(
-                        'flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-[10px]',
-                        i === buildStep
-                          ? 'border-acid text-acid'
-                          : i < buildStep
-                            ? 'border-acid/40 bg-acid/10 text-acid'
-                            : 'border-white/10 text-white/25',
-                      )}
-                    >
-                      {i < buildStep ? <Check className="h-3 w-3" /> : i + 1}
-                    </span>
-                    <span>{label}</span>
-                    {i === buildStep && (
-                      <span className="a-pulse ml-auto h-1.5 w-1.5 rounded-full bg-acid" />
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-          ) : html ? (
-            <SitePreview
-              title={title || 'Проект'}
-              slug={slug}
-              html={html}
-              screensCount={screensCount}
-            />
-          ) : (
-            <div className="flex min-h-[560px] flex-col items-center justify-center rounded-xl border border-dashed border-white/15 bg-card/60 p-8 text-center">
-              <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-acid/30 bg-acid/10 text-acid">
-                <Sparkles className="h-5 w-5" />
-              </div>
-              <h2 className="mt-4 text-lg font-semibold text-white">
-                Здесь появится готовый сайт
-              </h2>
-              <p className="mt-2 max-w-sm text-sm leading-relaxed text-white/55">
-                Выберите режим — <strong>YandexGPT</strong> или <strong>Движок</strong> —
-                и нажмите «Создать сайт». Вы сможете переключать экраны, смотреть HTML
-                и скачать готовый файл.
-              </p>
-              <div className="mt-6 flex flex-wrap justify-center gap-2">
+            {html && (
+              <>
                 <button
                   type="button"
-                  onClick={() => void runGeneration('engine', false)}
-                  className="inline-flex h-9 items-center gap-2 rounded-md bg-primary px-4 text-xs font-semibold text-primary-foreground transition-colors hover:bg-acid/90"
+                  onClick={() => {
+                    void handleCopyCode();
+                    setSettingsOpen(false);
+                  }}
+                  className="m3-press flex min-h-[52px] w-full items-center gap-3 rounded-2xl px-3.5 text-left text-[15px] font-medium text-foreground hover:bg-white/[0.06]"
                 >
-                  <Cpu className="h-3.5 w-3.5" />
-                  Сразу собрать движком
+                  <Copy className="h-5 w-5 text-muted-foreground" />
+                  Копировать HTML-код
                 </button>
-                {configStatus.yandexConfigured && (
-                  <button
-                    type="button"
-                    onClick={() => void runGeneration('yandexgpt', false)}
-                    className="inline-flex h-9 items-center gap-2 rounded-md border border-acid/45 bg-acid/10 px-4 text-xs font-semibold text-acid transition-colors hover:bg-acid/20"
-                  >
-                    <Sparkles className="h-3.5 w-3.5" />
-                    Собрать через YandexGPT
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    downloadHtmlFile(title || 'Проект', html);
+                    toast.success('HTML-файл скачан');
+                    setSettingsOpen(false);
+                  }}
+                  className="m3-press flex min-h-[52px] w-full items-center gap-3 rounded-2xl px-3.5 text-left text-[15px] font-medium text-foreground hover:bg-white/[0.06]"
+                >
+                  <Download className="h-5 w-5 text-muted-foreground" />
+                  Скачать HTML-файл
+                </button>
+              </>
+            )}
+          </div>
         </div>
-      </div>
+      </BottomSheet>
     </div>
   );
 }

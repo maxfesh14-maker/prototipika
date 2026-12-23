@@ -49,7 +49,10 @@ function sanitizeProjectInput(input: ProjectWriteInput): ProjectWriteInput {
   return {
     title,
     prompt,
-    engine: input.engine === 'yandexgpt' ? 'yandexgpt' : 'engine',
+    engine:
+      input.engine === 'yandexgpt' || input.engine === 'ai'
+        ? input.engine
+        : 'engine',
     layout: ['landing', 'dashboard', 'app', 'shop'].includes(input.layout)
       ? input.layout
       : 'landing',
@@ -80,7 +83,10 @@ export function subscribeUserProjects(
           ownerId: String(data.ownerId ?? ''),
           title: String(data.title ?? 'Без названия'),
           prompt: String(data.prompt ?? ''),
-          engine: data.engine === 'yandexgpt' ? 'yandexgpt' : 'engine',
+          engine:
+            data.engine === 'yandexgpt' || data.engine === 'ai'
+              ? (data.engine as EngineType)
+              : 'engine',
           layout: ['landing', 'dashboard', 'app', 'shop'].includes(data.layout)
             ? (data.layout as LayoutType)
             : 'landing',
@@ -164,5 +170,92 @@ export async function deleteProjectRecord(projectId: string): Promise<void> {
     await deleteDoc(doc(db, PROJECTS_COLLECTION, projectId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export interface ChatMessageRecord {
+  id: string;
+  ownerId: string;
+  role: 'user' | 'assistant';
+  content: string;
+  engine: EngineType;
+  didUpdateSite: boolean;
+  createdAt?: Timestamp | null;
+}
+
+export interface ChatMessageInput {
+  role: 'user' | 'assistant';
+  content: string;
+  engine: EngineType;
+  didUpdateSite: boolean;
+}
+
+function messagesCollectionPath(projectId: string) {
+  return `${PROJECTS_COLLECTION}/${projectId}/messages`;
+}
+
+export async function loadProjectMessages(
+  projectId: string,
+  uid: string,
+): Promise<ChatMessageRecord[]> {
+  const colPath = messagesCollectionPath(projectId);
+  try {
+    const { getDocs } = await import('firebase/firestore');
+    const q = query(
+      collection(db, PROJECTS_COLLECTION, projectId, 'messages'),
+      where('ownerId', '==', uid),
+      limit(60),
+    );
+    const snap = await getDocs(q);
+    const items: ChatMessageRecord[] = snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        ownerId: String(data.ownerId ?? ''),
+        role: data.role === 'assistant' ? 'assistant' : 'user',
+        content: String(data.content ?? ''),
+        engine:
+          data.engine === 'yandexgpt' || data.engine === 'ai'
+            ? (data.engine as EngineType)
+            : 'engine',
+        didUpdateSite: Boolean(data.didUpdateSite),
+        createdAt: (data.createdAt as Timestamp | null | undefined) ?? null,
+      };
+    });
+    items.sort((a, b) => {
+      const ta = a.createdAt?.toMillis?.() ?? 0;
+      const tb = b.createdAt?.toMillis?.() ?? 0;
+      return ta - tb;
+    });
+    return items;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, colPath);
+  }
+}
+
+export async function appendProjectMessage(
+  projectId: string,
+  uid: string,
+  input: ChatMessageInput,
+): Promise<string> {
+  const colPath = messagesCollectionPath(projectId);
+  const content = input.content.trim().slice(0, 4000) || '…';
+  const engine: EngineType =
+    input.engine === 'yandexgpt' || input.engine === 'ai' ? input.engine : 'engine';
+  try {
+    const ref = await addDoc(
+      collection(db, PROJECTS_COLLECTION, projectId, 'messages'),
+      {
+        ownerId: uid,
+        role: input.role === 'assistant' ? 'assistant' : 'user',
+        content,
+        engine,
+        didUpdateSite: Boolean(input.didUpdateSite),
+        createdAt: serverTimestamp(),
+      },
+    );
+    return ref.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, colPath);
   }
 }

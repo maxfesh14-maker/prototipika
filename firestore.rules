@@ -30,6 +30,10 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isProjectOwner(projectId) {
+      return get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid;
+    }
+
     function isValidProject(data) {
       return data.ownerId is string
         && data.ownerId.size() >= 1
@@ -43,7 +47,7 @@ service cloud.firestore {
         && data.prompt.size() >= 1
         && data.prompt.size() <= 2000
         && data.engine is string
-        && data.engine in ['yandexgpt', 'engine']
+        && data.engine in ['ai', 'yandexgpt', 'engine']
         && data.layout is string
         && data.layout in ['landing', 'dashboard', 'app', 'shop']
         && data.slug is string
@@ -57,6 +61,23 @@ service cloud.firestore {
         && data.screensCount <= 50
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidChatMessage(data) {
+      return data.ownerId is string
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerId == request.auth.uid
+        && data.role is string
+        && data.role in ['user', 'assistant']
+        && data.content is string
+        && data.content.size() >= 1
+        && data.content.size() <= 4000
+        && data.engine is string
+        && data.engine in ['ai', 'yandexgpt', 'engine']
+        && data.didUpdateSite is bool
+        && data.createdAt is timestamp;
     }
 
     match /projects/{projectId} {
@@ -124,6 +145,50 @@ service cloud.firestore {
       allow delete: if isVerified()
         && isValidId(projectId)
         && existing().ownerId == request.auth.uid;
+
+      match /messages/{messageId} {
+        allow get: if isVerified()
+          && isValidId(projectId)
+          && isValidId(messageId)
+          && isProjectOwner(projectId)
+          && existing().ownerId == request.auth.uid;
+
+        allow list: if isVerified()
+          && isValidId(projectId)
+          && isProjectOwner(projectId)
+          && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerified()
+          && isValidId(projectId)
+          && isValidId(messageId)
+          && isProjectOwner(projectId)
+          && incoming().keys().hasAll([
+            'ownerId',
+            'role',
+            'content',
+            'engine',
+            'didUpdateSite',
+            'createdAt'
+          ])
+          && incoming().keys().hasOnly([
+            'ownerId',
+            'role',
+            'content',
+            'engine',
+            'didUpdateSite',
+            'createdAt'
+          ])
+          && isValidChatMessage(incoming())
+          && incoming().createdAt == request.time;
+
+        allow update: if false;
+
+        allow delete: if isVerified()
+          && isValidId(projectId)
+          && isValidId(messageId)
+          && isProjectOwner(projectId)
+          && existing().ownerId == request.auth.uid;
+      }
     }
   }
 }

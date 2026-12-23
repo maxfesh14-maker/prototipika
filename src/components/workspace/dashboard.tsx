@@ -14,6 +14,7 @@ import {
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/components/auth-dialog';
+import { PWAInstallButton } from '@/components/pwa-install';
 import { Logomark } from '@/components/landing/logomark';
 import {
   Dialog,
@@ -71,9 +72,11 @@ export function Dashboard({
   const [projectToDelete, setProjectToDelete] = useState<ProjectRecord | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [configStatus, setConfigStatus] = useState<BackendConfigStatus>({
+    aiConfigured: false,
     yandexConfigured: false,
     hasApiKey: false,
     hasFolderId: false,
+    maintenance: { ai: true, yandexgpt: true },
   });
 
   useEffect(() => {
@@ -116,9 +119,10 @@ export function Dashboard({
   }, [projects, search, engineFilter]);
 
   const stats = useMemo(() => {
+    const aiCount = projects.filter((p) => p.engine === 'ai').length;
     const yandex = projects.filter((p) => p.engine === 'yandexgpt').length;
-    const builtin = projects.length - yandex;
-    return { total: projects.length, yandex, builtin };
+    const builtin = projects.filter((p) => p.engine === 'engine').length;
+    return { total: projects.length, aiCount, yandex, builtin };
   }, [projects]);
 
   const openNewProject = (promptText?: string) => {
@@ -200,6 +204,7 @@ export function Dashboard({
           </div>
 
           <div className="flex items-center gap-2.5">
+            <PWAInstallButton />
             <div className="hidden items-center gap-2 sm:flex">
               {user.photoURL ? (
                 <img
@@ -248,6 +253,7 @@ export function Dashboard({
               const found = projects.find((p) => p.id === savedId);
               if (found) setActiveProject(found);
             }}
+            onRequestSignIn={() => {}}
           />
         ) : (
           <div className="space-y-6">
@@ -281,9 +287,9 @@ export function Dashboard({
               </div>
               <div className="rounded-xl border border-white/[0.08] bg-card p-4">
                 <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-white/40">
-                  YandexGPT
+                  ИИ-студия
                 </div>
-                <div className="mt-2 text-2xl font-semibold text-acid">{stats.yandex}</div>
+                <div className="mt-2 text-2xl font-semibold text-acid">{stats.aiCount}</div>
               </div>
               <div className="rounded-xl border border-white/[0.08] bg-card p-4">
                 <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-white/40">
@@ -293,17 +299,17 @@ export function Dashboard({
               </div>
               <div className="rounded-xl border border-white/[0.08] bg-card p-4">
                 <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-white/40">
-                  Статус Yandex API
+                  Генерация ИИ
                 </div>
                 <div className="mt-2 flex items-center gap-2 text-sm font-medium">
                   <span
                     className={cn(
                       'h-2 w-2 rounded-full',
-                      configStatus.yandexConfigured ? 'bg-acid' : 'bg-amber-400',
+                      configStatus.aiConfigured ? 'bg-acid' : 'bg-amber-400',
                     )}
                   />
                   <span className="text-white/85">
-                    {configStatus.yandexConfigured ? 'Подключён' : 'Нужны Secrets'}
+                    {configStatus.aiConfigured ? 'Активна' : 'Проверка'}
                   </span>
                 </div>
               </div>
@@ -326,6 +332,7 @@ export function Dashboard({
                 {(
                   [
                     { id: 'all', label: 'Все' },
+                    { id: 'ai', label: 'ИИ-студия' },
                     { id: 'yandexgpt', label: 'YandexGPT' },
                     { id: 'engine', label: 'Движок' },
                   ] as const
@@ -420,17 +427,21 @@ export function Dashboard({
                         <span
                           className={cn(
                             'absolute right-2.5 top-2.5 inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] backdrop-blur',
-                            project.engine === 'yandexgpt'
-                              ? 'border-acid/50 bg-black/70 text-acid'
-                              : 'border-white/20 bg-black/70 text-white/80',
+                            project.engine === 'engine'
+                              ? 'border-white/20 bg-black/70 text-white/80'
+                              : 'border-acid/50 bg-black/70 text-acid',
                           )}
                         >
-                          {project.engine === 'yandexgpt' ? (
-                            <Sparkles className="h-2.5 w-2.5" />
-                          ) : (
+                          {project.engine === 'engine' ? (
                             <Cpu className="h-2.5 w-2.5" />
+                          ) : (
+                            <Sparkles className="h-2.5 w-2.5" />
                           )}
-                          {project.engine === 'yandexgpt' ? 'YandexGPT' : 'Движок'}
+                          {project.engine === 'ai'
+                            ? 'ИИ-студия'
+                            : project.engine === 'yandexgpt'
+                              ? 'YandexGPT'
+                              : 'Движок'}
                         </span>
                       </button>
 
