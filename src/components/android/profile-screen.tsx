@@ -16,11 +16,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { GemmaSheet } from './gemma-sheet';
-import {
-  getCachedGemmaModels,
-  getLoadedGemmaModel,
-  syncCachedGemmaModels,
-} from '@/lib/local-gemma';
+import { getLoadedGemmaModel, syncCachedGemmaModels } from '@/lib/local-gemma';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/components/auth-dialog';
@@ -77,9 +73,6 @@ export function ProfileScreen({
   const [testing, setTesting] = useState(false);
   const [gemmaOpen, setGemmaOpen] = useState(false);
   const [, setGemmaTick] = useState(0);
-  const [gemmaCachedCount, setGemmaCachedCount] = useState(
-    () => getCachedGemmaModels().length,
-  );
   const gemmaLoaded = Boolean(getLoadedGemmaModel());
   const [diag, setDiag] = useState<{
     ok: boolean;
@@ -88,7 +81,7 @@ export function ProfileScreen({
   } | null>(null);
 
   useEffect(() => {
-    void syncCachedGemmaModels().then((list) => setGemmaCachedCount(list.length));
+    void syncCachedGemmaModels();
   }, []);
 
   const runServerCheck = async () => {
@@ -440,15 +433,13 @@ export function ProfileScreen({
               </div>
               <div className="text-xs text-muted-foreground">
                 {gemmaLoaded
-                  ? 'Загружена и активна'
-                  : gemmaCachedCount > 0
-                    ? 'Скачана в кэш браузера'
-                    : 'Проверить устройство и скачать (273–763 МБ)'}
+                  ? 'Загружена в память Android'
+                  : 'Скачать и запустить напрямую (323–763 МБ)'}
               </div>
             </div>
           </div>
           <span className="shrink-0 rounded-full bg-surface-high px-3 py-1.5 text-xs font-medium text-acid">
-            {gemmaLoaded ? 'Открыть' : 'Проверить'}
+            {gemmaLoaded ? 'Открыть' : 'Скачать'}
           </span>
         </button>
       </section>
@@ -465,7 +456,7 @@ export function ProfileScreen({
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                 <span>Движок: работает</span>
                 <span>
-                  Gemma: {gemmaLoaded ? 'активна' : gemmaCachedCount > 0 ? 'в кэше' : 'не скачана'}
+                  Gemma: {gemmaLoaded ? 'активна' : 'не загружена'}
                 </span>
                 <span className="inline-flex items-center gap-1 text-amber-300/90">
                   <Wrench className="h-3 w-3" />
@@ -539,11 +530,9 @@ export function ProfileScreen({
         onClose={() => {
           setGemmaOpen(false);
           setGemmaTick((v) => v + 1);
-          void syncCachedGemmaModels().then((list) => setGemmaCachedCount(list.length));
         }}
         onReady={() => {
           setGemmaTick((v) => v + 1);
-          void syncCachedGemmaModels().then((list) => setGemmaCachedCount(list.length));
         }}
         hapticsEnabled={prefs.haptics}
       />

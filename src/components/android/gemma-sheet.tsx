@@ -4,11 +4,11 @@ import {
   CheckCircle2,
   Cpu,
   Download,
-  HardDrive,
   Loader2,
   MemoryStick,
   RefreshCw,
   Trash2,
+  Wifi,
   XCircle,
   Zap,
 } from 'lucide-react';
@@ -18,17 +18,15 @@ import { BottomSheet } from './bottom-sheet';
 import {
   cancelPendingGemmaLoad,
   checkGemmaDeviceCompatibility,
-  clearGemmaCache,
   didWebGpuLoseDevicePreviously,
   downloadAndLoadGemma,
   formatGemmaError,
   GEMMA_MODELS,
-  getCachedGemmaModels,
   getGemmaBackendPreference,
   getLoadedGemmaBackend,
   getLoadedGemmaModel,
   setGemmaBackendPreference,
-  syncCachedGemmaModels,
+  unloadGemma,
   type GemmaBackendPreference,
   type GemmaDeviceReport,
   type GemmaDownloadProgress,
@@ -72,9 +70,6 @@ export function GemmaSheet({
   const [loadedBackend, setLoadedBackend] = useState<'webgpu' | 'wasm' | null>(() =>
     getLoadedGemmaBackend(),
   );
-  const [cachedModels, setCachedModels] = useState<GemmaModelKey[]>(() =>
-    getCachedGemmaModels(),
-  );
 
   const runCheck = async () => {
     setChecking(true);
@@ -98,12 +93,8 @@ export function GemmaSheet({
     if (open) {
       setLoadedModel(getLoadedGemmaModel());
       setLoadedBackend(getLoadedGemmaBackend());
-      setCachedModels(getCachedGemmaModels());
       setBackendPref(getGemmaBackendPreference());
       setGpuLostBefore(didWebGpuLoseDevicePreviously());
-      void syncCachedGemmaModels().then((verified) => {
-        setCachedModels(verified);
-      });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -126,7 +117,7 @@ export function GemmaSheet({
     setProgress({
       status: 'initiating',
       percent: 1,
-      message: 'Подготовка загрузки модели…',
+      message: 'Подготовка скачивания модели…',
     });
 
     try {
@@ -140,8 +131,6 @@ export function GemmaSheet({
       );
       setLoadedModel(rt.modelKey);
       setLoadedBackend(rt.backend);
-      const verified = await syncCachedGemmaModels();
-      setCachedModels(verified);
       setGpuLostBefore(didWebGpuLoseDevicePreviously());
       toast.success(`Локальная Gemma готова (${rt.backend.toUpperCase()})`);
       onReady?.(rt.modelKey);
@@ -158,25 +147,23 @@ export function GemmaSheet({
     }
   };
 
-  const handleDelete = async () => {
+  const handleUnload = async () => {
     triggerHaptic(10, hapticsEnabled);
-    await clearGemmaCache();
+    await unloadGemma();
     setLoadedModel(null);
     setLoadedBackend(null);
-    setCachedModels([]);
     setProgress(null);
     setDownloadError(null);
     setDownloadErrorDetail(null);
     setGpuLostBefore(false);
-    toast.success('Кэш Gemma удалён с устройства');
+    toast.success('Gemma выгружена из памяти');
   };
 
-  const handleResetAndRetry = async () => {
+  const handleRetryCpu = async () => {
     triggerHaptic(12, hapticsEnabled);
-    await clearGemmaCache();
+    await unloadGemma();
     setLoadedModel(null);
     setLoadedBackend(null);
-    setCachedModels([]);
     setGpuLostBefore(false);
     setBackendPref('wasm');
     setGemmaBackendPreference('wasm');
@@ -187,7 +174,7 @@ export function GemmaSheet({
       setProgress({
         status: 'initiating',
         percent: 1,
-        message: 'Повторная загрузка в стабильном режиме CPU (WASM)…',
+        message: 'Повторное скачивание в стабильном режиме CPU (WASM)…',
       });
       try {
         const rt = await downloadAndLoadGemma(
@@ -199,8 +186,6 @@ export function GemmaSheet({
         setSelectedModel(rt.modelKey);
         setLoadedModel(rt.modelKey);
         setLoadedBackend(rt.backend);
-        const verified = await syncCachedGemmaModels();
-        setCachedModels(verified);
         toast.success(`Локальная Gemma готова (${rt.backend.toUpperCase()})`);
         onReady?.(rt.modelKey);
       } catch (error) {
@@ -216,7 +201,6 @@ export function GemmaSheet({
     }
   };
 
-  const isSelectedCached = cachedModels.includes(selectedModel);
   const isSelectedLoaded =
     loadedModel === selectedModel &&
     (backendPref === 'auto' || backendPref === loadedBackend);
@@ -226,14 +210,14 @@ export function GemmaSheet({
       open={open}
       onClose={handleClose}
       title="Локальная ИИ Gemma"
-      description="Запуск прямо в браузере на этом устройстве без облачных ключей"
+      description="Скачивается напрямую в память Android при запуске (без кэша)"
     >
       <div className="space-y-4">
         {/* Verdict Banner */}
         {checking ? (
           <div className="flex items-center gap-3 rounded-2xl border border-border bg-background/60 p-4 text-sm text-muted-foreground">
             <Loader2 className="h-5 w-5 shrink-0 animate-spin text-acid" />
-            <span>Проверяю WebGPU, память, CPU и свободное место…</span>
+            <span>Проверяю WebGPU, память, CPU и интернет…</span>
           </div>
         ) : report ? (
           <div
@@ -292,8 +276,8 @@ export function GemmaSheet({
                   ? Zap
                   : check.id === 'ram'
                     ? MemoryStick
-                    : check.id === 'storage'
-                      ? HardDrive
+                    : check.id === 'network'
+                      ? Wifi
                       : Cpu;
               return (
                 <div key={check.id} className="flex items-start gap-3 px-3.5 py-2.5">
@@ -326,12 +310,12 @@ export function GemmaSheet({
           <div className="grid gap-2">
             {GEMMA_MODELS.map((spec) => {
               const active = selectedModel === spec.id;
-              const isCached = cachedModels.includes(spec.id);
               const isLoaded = loadedModel === spec.id;
               const recommended = report?.recommendedModel === spec.id;
-              const sizeLabel = report?.hasWebGPU
-                ? spec.sizeLabelWebGPU
-                : spec.sizeLabelFallback;
+              const sizeLabel =
+                backendPref === 'webgpu' && report?.hasWebGPU
+                  ? spec.sizeLabelWebGPU
+                  : spec.sizeLabelFallback;
 
               return (
                 <button
@@ -357,11 +341,9 @@ export function GemmaSheet({
                       {sizeLabel}
                       {isLoaded
                         ? ' · активна'
-                        : isCached
-                          ? ' · скачана'
-                          : recommended
-                            ? ' · рекомендуем'
-                            : ''}
+                        : recommended
+                          ? ' · рекомендуем'
+                          : ''}
                     </span>
                   </div>
                   <p className="text-xs leading-snug text-muted-foreground">
@@ -462,11 +444,11 @@ export function GemmaSheet({
               <button
                 type="button"
                 disabled={downloading || !report || report.verdict === 'unsupported'}
-                onClick={() => void handleResetAndRetry()}
+                onClick={() => void handleRetryCpu()}
                 className="m3-press inline-flex h-9 items-center gap-1.5 rounded-xl bg-surface-high px-3 text-[11px] font-semibold text-foreground disabled:opacity-45"
               >
                 <RefreshCw className="h-3.5 w-3.5 text-acid" />
-                Сбросить кэш и повторить (CPU)
+                Повторить загрузку (CPU)
               </button>
             </div>
           </div>
@@ -499,18 +481,18 @@ export function GemmaSheet({
               ) : (
                 <Download className="h-4 w-4" />
               )}
-              {isSelectedCached ? 'Загрузить из кэша' : 'Скачать и запустить'}
+              Скачать и запустить
             </button>
           )}
 
-          {(cachedModels.length > 0 || loadedModel) && !downloading && (
+          {loadedModel && !downloading && (
             <button
               type="button"
-              onClick={() => void handleDelete()}
+              onClick={() => void handleUnload()}
               className="m3-press inline-flex h-11 w-full items-center justify-center gap-2 rounded-2xl bg-surface-high px-4 text-xs font-medium text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
             >
               <Trash2 className="h-4 w-4" />
-              Удалить кэш моделей с устройства
+              Выгрузить модель из памяти
             </button>
           )}
         </div>

@@ -96,7 +96,6 @@ let activeRuntime: LoadedGemmaRuntime | null = null;
 let isGemmaBusy = false;
 let loadGeneration = 0;
 
-const CACHED_MODEL_STORAGE_KEY = 'prototypika.gemma.cached.v1';
 const BACKEND_PREF_KEY = 'prototypika.gemma.backend.v1';
 const GPU_LOST_FLAG_KEY = 'prototypika.gemma.gpuLost.v1';
 const TRANSFORMERS_CACHE_NAME = 'transformers-cache';
@@ -202,7 +201,7 @@ export function formatGemmaError(error: unknown): FormattedGemmaError {
   if (typeof navigator !== 'undefined' && !navigator.onLine && isNetworkOrOfflineError(error)) {
     return {
       message:
-        'Нет подключения к интернету. Для первой загрузки модели нужна сеть (после скачивания она работает офлайн).',
+        'Нет подключения к интернету. Подключитесь к Wi-Fi или мобильной сети, чтобы скачать Gemma.',
       detail: raw,
     };
   }
@@ -216,21 +215,21 @@ export function formatGemmaError(error: unknown): FormattedGemmaError {
   if (/quotaexceeded|storage quota|disk full|insufficient storage/i.test(raw)) {
     return {
       message:
-        'Недостаточно места в хранилище браузера. Удалите кэш моделей или освободите 0.5–1 ГБ на устройстве.',
+        'Недостаточно свободной памяти на устройстве. Закройте фоновые приложения и повторите скачивание.',
       detail: raw,
     };
   }
   if (/securityerror|caches|access is denied/i.test(raw)) {
     return {
       message:
-        'Браузер ограничил доступ к кэшу (режим инкогнито или WebView). Модель может не сохраниться после перезагрузки.',
+        'Android WebView ограничил доступ к хранилищу. Модель работает в оперативной памяти — повторите попытку.',
       detail: raw,
     };
   }
   if (/sharedarraybuffer|cross-origin|crossoriginisolated/i.test(raw)) {
     return {
       message:
-        'Многопоточный WASM недоступен в этом окне — переключите режим на CPU (однопоточный) или повторите попытку.',
+        'Многопоточный WASM недоступен в Android WebView — используется однопоточный CPU-режим.',
       detail: raw,
     };
   }
@@ -244,7 +243,7 @@ export function formatGemmaError(error: unknown): FormattedGemmaError {
   if (isMemoryOrAbortError(error)) {
     return {
       message:
-        'Недостаточно оперативной памяти для запуска модели. Закройте лишние вкладки или выберите компактную Gemma 3 270M.',
+        'Недостаточно оперативной памяти для запуска модели. Закройте лишние приложения или выберите компактную Gemma 3 270M.',
       detail: raw,
     };
   }
@@ -258,7 +257,7 @@ export function formatGemmaError(error: unknown): FormattedGemmaError {
   if (/\b404\b/.test(raw)) {
     return {
       message:
-        'Нужный файл модели не найден на сервере (404). Попробуйте сбросить кэш и повторить загрузку.',
+        'Нужный файл модели не найден на сервере (404). Попробуйте повторить загрузку позже.',
       detail: raw,
     };
   }
@@ -272,13 +271,13 @@ export function formatGemmaError(error: unknown): FormattedGemmaError {
   if (isWasmQuantOpError(error)) {
     return {
       message:
-        'Ошибка выполнения операции нейросети на этом устройстве. Попробуйте сбросить кэш или выбрать встроенный «Движок».',
+        'Ошибка выполнения операции нейросети на этом телефоне. Попробуйте повторить загрузку в CPU или выбрать встроенный «Движок».',
       detail: raw,
     };
   }
   return {
     message:
-      'Не удалось запустить локальную Gemma. Попробуйте сбросить кэш, выбрать CPU (WASM) или встроенный «Движок».',
+      'Не удалось скачать и запустить Gemma. Проверьте интернет, выберите CPU (WASM) или встроенный «Движок».',
     detail: raw,
   };
 }
@@ -307,75 +306,37 @@ export function getLoadedGemmaBackend(): 'webgpu' | 'wasm' | null {
 }
 
 export function getCachedGemmaModels(): GemmaModelKey[] {
-  try {
-    const raw = window.localStorage.getItem(CACHED_MODEL_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (x): x is GemmaModelKey => x === 'gemma-3-270m' || x === 'gemma-3-1b',
-    );
-  } catch {
-    return [];
-  }
-}
-
-function writeCachedModels(models: GemmaModelKey[]): void {
-  try {
-    if (models.length === 0) {
-      window.localStorage.removeItem(CACHED_MODEL_STORAGE_KEY);
-    } else {
-      window.localStorage.setItem(CACHED_MODEL_STORAGE_KEY, JSON.stringify(models));
-    }
-  } catch {
-    // Ignore storage issues
-  }
-}
-
-function markModelCached(modelKey: GemmaModelKey) {
-  const prev = getCachedGemmaModels();
-  if (!prev.includes(modelKey)) {
-    writeCachedModels([...prev, modelKey]);
-  }
-}
-
-async function probeBrowserCache(): Promise<boolean> {
-  if (typeof caches === 'undefined') return false;
-  try {
-    const cache = await caches.open(TRANSFORMERS_CACHE_NAME);
-    return Boolean(cache);
-  } catch {
-    return false;
-  }
+  return [];
 }
 
 /**
- * Inspects actual Cache Storage entries and reconciles localStorage flags
- * so clearing site data in Android/Chrome never leaves stale "В кэше" badges.
+ * Removes any leftover Gemma files from older cached versions so Android
+ * storage stays clean and models always download directly into RAM.
  */
-export async function syncCachedGemmaModels(): Promise<GemmaModelKey[]> {
-  if (typeof caches === 'undefined') {
-    return getCachedGemmaModels();
-  }
+async function purgeLegacyGemmaCache(): Promise<void> {
   try {
-    const cache = await caches.open(TRANSFORMERS_CACHE_NAME);
-    const keys = await cache.keys();
-    const urls = keys.map((req) => req.url.toLowerCase());
-    const verified: GemmaModelKey[] = [];
-    for (const spec of GEMMA_MODELS) {
-      const repoNeedle = spec.repoId.toLowerCase();
-      const hasWeights = urls.some(
-        (u) => u.includes(repoNeedle) && (u.includes('.onnx') || u.includes('model_')),
-      );
-      if (hasWeights) {
-        verified.push(spec.id);
-      }
-    }
-    writeCachedModels(verified);
-    return verified;
+    window.localStorage.removeItem('prototypika.gemma.cached.v1');
   } catch {
-    return getCachedGemmaModels();
+    // Ignore storage issues
   }
+  if (typeof caches !== 'undefined') {
+    try {
+      const cache = await caches.open(TRANSFORMERS_CACHE_NAME);
+      const keys = await cache.keys();
+      await Promise.all(
+        keys
+          .filter((req) => req.url.toLowerCase().includes('gemma'))
+          .map((req) => cache.delete(req)),
+      );
+    } catch {
+      // Cache API unavailable on restricted Android WebView
+    }
+  }
+}
+
+export async function syncCachedGemmaModels(): Promise<GemmaModelKey[]> {
+  await purgeLegacyGemmaCache();
+  return [];
 }
 
 async function disposeActiveRuntime(): Promise<void> {
@@ -394,25 +355,15 @@ export function cancelPendingGemmaLoad(): void {
   loadGeneration += 1;
 }
 
-export async function clearGemmaCache(): Promise<void> {
+export async function unloadGemma(): Promise<void> {
   loadGeneration += 1;
   await disposeActiveRuntime();
-  writeCachedModels([]);
   clearWebGpuLost();
+  await purgeLegacyGemmaCache();
+}
 
-  if (typeof caches !== 'undefined') {
-    try {
-      const cache = await caches.open(TRANSFORMERS_CACHE_NAME);
-      const keys = await cache.keys();
-      await Promise.all(
-        keys
-          .filter((req) => req.url.toLowerCase().includes('gemma'))
-          .map((req) => cache.delete(req)),
-      );
-    } catch {
-      // Cache API unavailable
-    }
-  }
+export async function clearGemmaCache(): Promise<void> {
+  await unloadGemma();
 }
 
 export async function checkGemmaDeviceCompatibility(): Promise<GemmaDeviceReport> {
@@ -527,28 +478,13 @@ export async function checkGemmaDeviceCompatibility(): Promise<GemmaDeviceReport
               : 'Мало ОЗУ — браузер может закрыть вкладку при запуске модели.',
     },
     {
-      id: 'storage',
-      label: 'Свободное место в кэше',
-      value:
-        freeStorageGB !== null
-          ? `${freeStorageGB} ГБ${totalStorageGB ? ` из ${totalStorageGB}` : ''}`
-          : 'Неизвестно',
-      status:
-        freeStorageGB === null
-          ? 'warn'
-          : freeStorageGB >= 1.2
-            ? 'pass'
-            : freeStorageGB >= 0.5
-              ? 'warn'
-              : 'fail',
-      hint:
-        freeStorageGB === null
-          ? 'Не удалось измерить квоту кэша. Нужно ~0.4 ГБ для 270M.'
-          : freeStorageGB >= 1.2
-            ? 'Хватит и для 270M (~273 МБ), и для 1B (~763 МБ).'
-            : freeStorageGB >= 0.5
-              ? 'Хватит только для компактной Gemma 3 270M.'
-              : 'Недостаточно свободного места для скачивания модели.',
+      id: 'network',
+      label: 'Интернет для скачивания',
+      value: isOnline ? 'В сети' : 'Офлайн',
+      status: isOnline ? 'pass' : 'fail',
+      hint: isOnline
+        ? 'Модель скачивается напрямую в память устройства без сохранения в кэш.'
+        : 'Для скачивания Gemma нужен интернет (Wi-Fi или мобильная сеть).',
     },
     {
       id: 'cpu',
@@ -557,51 +493,42 @@ export async function checkGemmaDeviceCompatibility(): Promise<GemmaDeviceReport
       status: cpuCores === null ? 'warn' : cpuCores >= 6 ? 'pass' : 'warn',
       hint:
         typeof globalThis !== 'undefined' && !globalThis.crossOriginIsolated
-          ? 'Без COOP/COEP браузер использует 1 поток WASM для стабильности.'
+          ? 'В Android WebView используется 1 поток WASM для стабильности.'
           : cpuCores !== null && cpuCores >= 6
             ? 'Хорошая многопоточность для подготовки запросов.'
-            : 'Для комфортной скорости лучше включить WebGPU (Chrome / Edge на Android).',
+            : 'Для запуска на Android по умолчанию выбран стабильный режим CPU (WASM).',
     },
   ];
 
-  const storageBlocked = freeStorageGB !== null && freeStorageGB < 0.4;
   const ramBlocked = deviceMemoryGB !== null && deviceMemoryGB < 2;
   const runtimeBlocked = !hasWebGPU && !hasWasm;
 
   let verdict: DeviceVerdict = 'ready';
   let summary = '';
 
-  if (runtimeBlocked || storageBlocked || ramBlocked) {
+  if (runtimeBlocked || ramBlocked) {
     verdict = 'unsupported';
     summary = runtimeBlocked
-      ? 'Браузер не поддерживает ни WebGPU, ни WebAssembly. Используйте встроенный «Движок».'
-      : storageBlocked
-        ? 'Слишком мало свободного места в хранилище браузера для кэша модели.'
-        : 'Слишком мало оперативной памяти (< 2 ГБ) для запуска Gemma в браузере.';
+      ? 'Android WebView не поддерживает ни WebGPU, ни WebAssembly. Используйте встроенный «Движок».'
+      : 'Слишком мало оперативной памяти (< 2 ГБ) для запуска Gemma на этом телефоне.';
+  } else if (!isOnline) {
+    verdict = 'limited';
+    summary =
+      'Нет подключения к интернету. Подключитесь к Wi-Fi или сети, чтобы скачать и запустить Gemma.';
   } else if (hasWebGPU && (deviceMemoryGB === null || deviceMemoryGB >= 4)) {
     verdict = 'ready';
     summary =
-      deviceMemoryGB !== null &&
-      deviceMemoryGB >= 6 &&
-      (freeStorageGB === null || freeStorageGB >= 1.2)
-        ? 'Устройство отлично подходит для Gemma 3 270M и Gemma 3 1B с ускорением WebGPU.'
-        : 'Устройство подходит для локальной Gemma 3 270M с ускорением WebGPU.';
+      deviceMemoryGB !== null && deviceMemoryGB >= 6
+        ? 'Телефон подходит для скачивания и запуска Gemma 3 270M и 1B (по умолчанию — стабильный CPU/WASM).'
+        : 'Телефон подходит для скачивания и запуска компактной Gemma 3 270M.';
   } else {
     verdict = 'limited';
-    summary = hasWebGPU
-      ? 'Подойдёт только компактная Gemma 3 270M — вкладка может работать медленнее под нагрузкой.'
-      : 'WebGPU недоступен: модель можно запустить на CPU/WASM (только 270M), но ответы будут медленнее.';
+    summary =
+      'Подойдёт компактная Gemma 3 270M (~323 МБ) в стабильном режиме CPU/WASM.';
   }
 
-  const recommendedModel: GemmaModelKey =
-    hasWebGPU &&
-    hasShaderF16 &&
-    !isMobileBrowser() &&
-    deviceMemoryGB !== null &&
-    deviceMemoryGB >= 6 &&
-    (freeStorageGB === null || freeStorageGB >= 1.2)
-      ? 'gemma-3-1b'
-      : 'gemma-3-270m';
+  // On Android always recommend the compact 270M model and stable WASM runtime by default
+  const recommendedModel: GemmaModelKey = 'gemma-3-270m';
 
   return {
     checkedAt: new Date().toISOString(),
@@ -615,7 +542,7 @@ export async function checkGemmaDeviceCompatibility(): Promise<GemmaDeviceReport
     totalStorageGB,
     hasWasm,
     isOnline,
-    recommendedBackend: hasWebGPU && !isMobileBrowser() ? 'webgpu' : 'wasm',
+    recommendedBackend: 'wasm',
     recommendedModel,
     verdict,
     summary,
@@ -626,11 +553,12 @@ export async function checkGemmaDeviceCompatibility(): Promise<GemmaDeviceReport
 async function configureTransformersEnv(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   transformers: any,
-): Promise<boolean> {
+): Promise<void> {
   const env = transformers.env;
   env.allowLocalModels = false;
-  const cacheOk = await probeBrowserCache();
-  env.useBrowserCache = cacheOk;
+  // Always download fresh directly into runtime memory (no browser Cache Storage on Android)
+  env.useBrowserCache = false;
+  env.useWasmCache = false;
 
   // Prevent SharedArrayBuffer errors & worker deadlocks when crossOriginIsolated is false
   const wasmCfg = env.backends?.onnx?.wasm as
@@ -646,8 +574,6 @@ async function configureTransformersEnv(
         : 1;
     wasmCfg.numThreads = isolated ? Math.min(4, Math.max(1, cores)) : 1;
   }
-
-  return cacheOk;
 }
 
 async function loadGemmaPipeline(
@@ -666,7 +592,8 @@ async function loadGemmaPipeline(
   });
 
   const transformers = await import('@huggingface/transformers');
-  const cacheAvailable = await configureTransformersEnv(transformers);
+  await configureTransformersEnv(transformers);
+  await purgeLegacyGemmaCache();
 
   if (gen !== loadGeneration) {
     throw makeFriendlyError('Загрузка отменена.', 'Cancelled by newer request');
@@ -730,9 +657,6 @@ async function loadGemmaPipeline(
     throw makeFriendlyError('Загрузка отменена.', 'Cancelled after load completed');
   }
 
-  if (cacheAvailable) {
-    markModelCached(spec.id);
-  }
   activeRuntime = { modelKey: spec.id, backend, dtype, generator };
 
   onProgress?.({
@@ -764,16 +688,9 @@ export async function downloadAndLoadGemma(
     );
   }
 
+  // App targets Android only: 'auto' uses stable CPU (WASM); user can still choose WebGPU manually
   const desiredBackend: 'webgpu' | 'wasm' =
-    backendPreference === 'wasm'
-      ? 'wasm'
-      : backendPreference === 'webgpu'
-        ? report.hasWebGPU
-          ? 'webgpu'
-          : 'wasm'
-        : report.hasWebGPU && !didWebGpuLoseDevicePreviously() && !isMobileBrowser()
-          ? 'webgpu'
-          : 'wasm';
+    backendPreference === 'webgpu' && report.hasWebGPU ? 'webgpu' : 'wasm';
 
   if (
     activeRuntime &&
@@ -788,12 +705,10 @@ export async function downloadAndLoadGemma(
     return activeRuntime;
   }
 
-  const verifiedCache = await syncCachedGemmaModels();
-  const isCached = verifiedCache.includes(modelKey);
-  if (!isCached && typeof navigator !== 'undefined' && !navigator.onLine) {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
     throw makeFriendlyError(
-      'Нет интернета для первой загрузки Gemma. Подключитесь к сети или используйте встроенный «Движок».',
-      'navigator.onLine is false and model is not cached',
+      'Нет интернета для скачивания Gemma. Подключитесь к Wi-Fi или мобильной сети.',
+      'navigator.onLine is false (direct download mode)',
     );
   }
 

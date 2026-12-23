@@ -41,7 +41,6 @@ import { BottomSheet } from '@/components/android/bottom-sheet';
 import { GemmaSheet } from '@/components/android/gemma-sheet';
 import {
   generateWithLocalGemma,
-  getCachedGemmaModels,
   getLoadedGemmaModel,
   syncCachedGemmaModels,
 } from '@/lib/local-gemma';
@@ -200,7 +199,6 @@ export function ProjectEditor({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [gemmaSheetOpen, setGemmaSheetOpen] = useState(false);
   const [gemmaReady, setGemmaReady] = useState(() => Boolean(getLoadedGemmaModel()));
-  const [gemmaCached, setGemmaCached] = useState(() => getCachedGemmaModels().length > 0);
 
   const [messages, setMessages] = useState<LocalChatMessage[]>(() => {
     if (initialProject) {
@@ -249,7 +247,7 @@ export function ProjectEditor({
   const autoRanRef = useRef(false);
 
   useEffect(() => {
-    void syncCachedGemmaModels().then((list) => setGemmaCached(list.length > 0));
+    void syncCachedGemmaModels();
   }, []);
 
   useEffect(() => {
@@ -758,7 +756,7 @@ export function ProjectEditor({
                 gemmaReady ? 'text-acid/90' : 'text-muted-foreground',
               )}
             >
-              {gemmaReady ? 'Активна' : gemmaCached ? 'В кэше' : 'Скачать'}
+              {gemmaReady ? 'Активна' : 'Скачать'}
             </span>
           </button>
 
@@ -1352,12 +1350,10 @@ export function ProjectEditor({
         onClose={() => {
           setGemmaSheetOpen(false);
           setGemmaReady(Boolean(getLoadedGemmaModel()));
-          void syncCachedGemmaModels().then((list) => setGemmaCached(list.length > 0));
         }}
         hapticsEnabled={hapticsEnabled}
         onReady={() => {
           setGemmaReady(true);
-          setGemmaCached(true);
           setEngine('gemma');
           setGemmaSheetOpen(false);
         }}
