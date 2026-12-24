@@ -1,0 +1,61 @@
+name: Build Gemma 3 Archive Bundle
+
+on:
+  workflow_dispatch:
+    inputs:
+      include_q4f16:
+        description: 'Также собрать WebGPU-архив q4f16 (~260 МБ)'
+        required: false
+        default: 'false'
+        type: choice
+        options:
+          - 'false'
+          - 'true'
+
+permissions:
+  contents: write
+
+jobs:
+  pack-gemma-bundle:
+    name: Pack Gemma 3 270M ZIP & Publish Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download verified Gemma 3 270M fp16 files
+        run: |
+          mkdir -p bundle-fp16/onnx
+          BASE="https://huggingface.co/onnx-community/gemma-3-270m-it-ONNX/resolve/main"
+          for f in added_tokens.json chat_template.jinja config.json generation_config.json special_tokens_map.json tokenizer.json tokenizer.model tokenizer_config.json; do
+            curl -fsSL "$BASE/$f" -o "bundle-fp16/$f"
+          done
+          curl -fsSL "$BASE/onnx/model_fp16.onnx" -o "bundle-fp16/onnx/model_fp16.onnx"
+          curl -fsSL "$BASE/onnx/model_fp16.onnx_data" -o "bundle-fp16/onnx/model_fp16.onnx_data"
+          # STORE mode (-0) for instant low-CPU extraction on Android phones
+          (cd bundle-fp16 && zip -0 -r ../gemma-3-270m-fp16.zip .)
+          ls -lh gemma-3-270m-fp16.zip
+
+      - name: Download optional Gemma 3 270M q4f16 (WebGPU) files
+        if: github.event.inputs.include_q4f16 == 'true'
+        run: |
+          mkdir -p bundle-q4f16/onnx
+          BASE="https://huggingface.co/onnx-community/gemma-3-270m-it-ONNX/resolve/main"
+          for f in added_tokens.json chat_template.jinja config.json generation_config.json special_tokens_map.json tokenizer.json tokenizer.model tokenizer_config.json; do
+            curl -fsSL "$BASE/$f" -o "bundle-q4f16/$f"
+          done
+          curl -fsSL "$BASE/onnx/model_q4f16.onnx" -o "bundle-q4f16/onnx/model_q4f16.onnx"
+          curl -fsSL "$BASE/onnx/model_q4f16.onnx_data" -o "bundle-q4f16/onnx/model_q4f16.onnx_data"
+          (cd bundle-q4f16 && zip -0 -r ../gemma-3-270m-q4f16.zip .)
+          ls -lh gemma-3-270m-q4f16.zip
+
+      - name: Upload ZIP bundles to GitHub Release gemma-bundle-v1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="gemma-bundle-v1"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "Gemma 3 270M Fast Bundle" --notes "Архив проверенных файлов onnx-community/gemma-3-270m-it-ONNX для быстрого скачивания и распаковки в Android APK Прототипика."
+          fi
+          gh release upload "$TAG" gemma-3-270m-fp16.zip --clobber
+          if [ -f gemma-3-270m-q4f16.zip ]; then
+            gh release upload "$TAG" gemma-3-270m-q4f16.zip --clobber
+          fi

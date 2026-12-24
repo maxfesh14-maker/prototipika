@@ -47,6 +47,7 @@ import {
   syncCachedGemmaModels,
 } from '@/lib/local-gemma';
 import {
+  FIREBASE_AI_LOGIC_CONSOLE_URL,
   generateWithFirebaseGemma4,
   getGemma4Source,
   hasSystemPromptApi,
@@ -1022,6 +1023,36 @@ export function ProjectEditor({
                 <Download className="h-3.5 w-3.5" />
                 Скачать лог
               </button>
+              {errorLog.provider === 'firebase-gemma' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic(8, hapticsEnabled);
+                    setGemmaSheetOpen(true);
+                  }}
+                  className="m3-press inline-flex h-10 items-center gap-1.5 rounded-xl bg-acid/15 px-3.5 text-xs font-semibold text-acid"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Открыть Gemma 3 270M
+                </button>
+              )}
+              {errorLog.provider === 'firebase-gemma' &&
+                (errorLog.code === 'AI_LOGIC_DENIED' ||
+                  /firebasevertexai|access_denied|403/i.test(errorLog.detail || '')) && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      triggerHaptic(8, hapticsEnabled);
+                      const ok = await copyTextToClipboard(FIREBASE_AI_LOGIC_CONSOLE_URL);
+                      if (ok) toast.success('Ссылка на Firebase AI Logic скопирована');
+                      else toast.error('Не удалось скопировать ссылку');
+                    }}
+                    className="m3-press inline-flex h-10 items-center gap-1.5 rounded-xl border border-amber-400/35 bg-amber-400/10 px-3.5 text-xs font-medium text-amber-100"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    Ссылка AI Logic
+                  </button>
+                )}
               {lastFailedInput && (
                 <button
                   type="button"

@@ -82,6 +82,8 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Build web assets
+        env:
+          VITE_GEMMA_BUNDLE_BASE_URL: https://github.com/${{ github.repository }}/releases/download/gemma-bundle-v1
         run: bun run build
 
       - name: Install Capacitor (CI only)
@@ -106,6 +108,441 @@ jobs:
         run: |
           node ./node_modules/@capacitor/cli/bin/capacitor add android
           echo "sdk.dir=$ANDROID_HOME" > android/local.properties
+          mkdir -p android/app/src/main/java/ru/prototypika/app
+          cat <<'JAVA' > android/app/src/main/java/ru/prototypika/app/GemmaBundlePlugin.java
+          package ru.prototypika.app;
+
+          import android.os.Build;
+          import com.getcapacitor.JSArray;
+          import com.getcapacitor.JSObject;
+          import com.getcapacitor.Plugin;
+          import com.getcapacitor.PluginCall;
+          import com.getcapacitor.PluginMethod;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+          import java.io.BufferedInputStream;
+          import java.io.BufferedOutputStream;
+          import java.io.File;
+          import java.io.FileInputStream;
+          import java.io.FileOutputStream;
+          import java.io.IOException;
+          import java.io.InputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.nio.charset.StandardCharsets;
+          import java.util.ArrayList;
+          import java.util.List;
+          import java.util.concurrent.ExecutorService;
+          import java.util.concurrent.Executors;
+          import java.util.concurrent.atomic.AtomicBoolean;
+          import java.util.zip.ZipEntry;
+          import java.util.zip.ZipInputStream;
+          import org.json.JSONObject;
+
+          @CapacitorPlugin(name = "GemmaBundle")
+          public class GemmaBundlePlugin extends Plugin {
+            private final ExecutorService executor = Executors.newSingleThreadExecutor();
+            private final AtomicBoolean cancelled = new AtomicBoolean(false);
+
+            private String safeModelId(String raw) {
+              if (raw == null) return "";
+              String cleaned = raw.trim().toLowerCase();
+              return cleaned.matches("[a-z0-9-]+") ? cleaned : "";
+            }
+
+            private File getGemmaRoot() {
+              File root = new File(getContext().getFilesDir(), "gemma");
+              if (!root.exists()) {
+                root.mkdirs();
+              }
+              return root;
+            }
+
+            private String getLocalBaseUrl() {
+              String base = getBridge().getLocalUrl();
+              if (base.endsWith("/")) {
+                base = base.substring(0, base.length() - 1);
+              }
+              return base + "/_capacitor_file_" + getGemmaRoot().getAbsolutePath() + "/";
+            }
+
+            private void emitProgress(String stage, String file, int percent, long loaded, long total, String message) {
+              JSObject evt = new JSObject();
+              evt.put("stage", stage);
+              if (file != null) evt.put("file", file);
+              evt.put("percent", percent);
+              evt.put("loadedBytes", loaded);
+              evt.put("totalBytes", total);
+              evt.put("message", message);
+              notifyListeners("gemmaBundleProgress", evt);
+            }
+
+            private HttpURLConnection openFollowingRedirects(String startUrl) throws IOException {
+              String current = startUrl;
+              for (int i = 0; i < 6; i++) {
+                URL url = new URL(current);
+                if (!"https".equalsIgnoreCase(url.getProtocol())) {
+                  throw new IOException("Only HTTPS URLs are allowed");
+                }
+                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(20000);
+                conn.setReadTimeout(60000);
+                conn.setRequestProperty("User-Agent", "Prototypika-Android-APK");
+                int code = conn.getResponseCode();
+                if (code == HttpURLConnection.HTTP_MOVED_PERM
+                    || code == HttpURLConnection.HTTP_MOVED_TEMP
+                    || code == HttpURLConnection.HTTP_SEE_OTHER
+                    || code == 307
+                    || code == 308) {
+                  String loc = conn.getHeaderField("Location");
+                  conn.disconnect();
+                  if (loc == null || loc.isEmpty()) {
+                    throw new IOException("Redirect without Location header");
+                  }
+                  current = new URL(url, loc).toString();
+                  continue;
+                }
+                return conn;
+              }
+              throw new IOException("Too many redirects");
+            }
+
+            private void deleteRecursive(File target) {
+              if (target == null || !target.exists()) return;
+              if (target.isDirectory()) {
+                File[] children = target.listFiles();
+                if (children != null) {
+                  for (File child : children) {
+                    deleteRecursive(child);
+                  }
+                }
+              }
+              target.delete();
+            }
+
+            private long dirSize(File target) {
+              if (target == null || !target.exists()) return 0;
+              if (target.isFile()) return target.length();
+              long sum = 0;
+              File[] children = target.listFiles();
+              if (children != null) {
+                for (File child : children) {
+                  sum += dirSize(child);
+                }
+              }
+              return sum;
+            }
+
+            private int countFiles(File target) {
+              if (target == null || !target.exists()) return 0;
+              if (target.isFile()) return 1;
+              int count = 0;
+              File[] children = target.listFiles();
+              if (children != null) {
+                for (File child : children) {
+                  count += countFiles(child);
+                }
+              }
+              return count;
+            }
+
+            private long getContentLengthLongCompat(HttpURLConnection conn) {
+              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                return conn.getContentLengthLong();
+              }
+              return conn.getContentLength();
+            }
+
+            private boolean tryDownloadAndUnzip(String archiveUrl, File tmpDir) throws Exception {
+              if (archiveUrl == null || archiveUrl.isEmpty()) return false;
+              HttpURLConnection conn = openFollowingRedirects(archiveUrl);
+              int code = conn.getResponseCode();
+              if (code == 404 || code == 403 || code == 410) {
+                conn.disconnect();
+                return false;
+              }
+              if (code < 200 || code >= 300) {
+                conn.disconnect();
+                throw new IOException("Archive HTTP " + code);
+              }
+
+              long total = Math.max(0, getContentLengthLongCompat(conn));
+              File tmpZip = new File(getContext().getCacheDir(), "gemma_bundle.tmp.zip");
+              if (tmpZip.exists()) tmpZip.delete();
+
+              try {
+                try (InputStream in = new BufferedInputStream(conn.getInputStream(), 65536);
+                     FileOutputStream out = new FileOutputStream(tmpZip)) {
+                  byte[] buf = new byte[65536];
+                  long loaded = 0;
+                  int read;
+                  long lastEmit = 0;
+                  while ((read = in.read(buf)) != -1) {
+                    if (cancelled.get()) throw new IOException("Cancelled");
+                    out.write(buf, 0, read);
+                    loaded += read;
+                    long now = System.currentTimeMillis();
+                    if (now - lastEmit > 150) {
+                      lastEmit = now;
+                      int pct = total > 0 ? (int) Math.min(72, (loaded * 72L) / total) : 25;
+                      emitProgress("downloading", "archive.zip", pct, loaded, total, "Скачивание архива модели…");
+                    }
+                  }
+                } finally {
+                  conn.disconnect();
+                }
+
+                long zipBytes = Math.max(1, tmpZip.length());
+                emitProgress("extracting", "archive.zip", 74, 0, zipBytes, "Распаковка в файлы приложения…");
+                String canonicalRoot = tmpDir.getCanonicalPath() + File.separator;
+                long extractedBytes = 0;
+
+                try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(new FileInputStream(tmpZip), 65536))) {
+                  ZipEntry entry;
+                  byte[] buf = new byte[65536];
+                  long lastEmit = 0;
+                  while ((entry = zis.getNextEntry()) != null) {
+                    if (cancelled.get()) throw new IOException("Cancelled");
+                    String name = entry.getName().replace('\\', '/');
+                    while (name.startsWith("/")) name = name.substring(1);
+                    if (name.isEmpty()) continue;
+
+                    File outFile = new File(tmpDir, name);
+                    if (!outFile.getCanonicalPath().startsWith(canonicalRoot)) {
+                      throw new IOException("Blocked unsafe zip entry");
+                    }
+                    if (entry.isDirectory()) {
+                      outFile.mkdirs();
+                      continue;
+                    }
+                    File parent = outFile.getParentFile();
+                    if (parent != null && !parent.exists()) parent.mkdirs();
+
+                    try (BufferedOutputStream bos = new BufferedOutputStream(new FileOutputStream(outFile), 65536)) {
+                      int n;
+                      while ((n = zis.read(buf)) != -1) {
+                        if (cancelled.get()) throw new IOException("Cancelled");
+                        bos.write(buf, 0, n);
+                        extractedBytes += n;
+                        long now = System.currentTimeMillis();
+                        if (now - lastEmit > 150) {
+                          lastEmit = now;
+                          int pct = (int) Math.min(98, 74 + (extractedBytes * 24L) / zipBytes);
+                          emitProgress("extracting", outFile.getName(), pct, extractedBytes, zipBytes, "Распаковка " + outFile.getName() + "…");
+                        }
+                      }
+                    }
+                    zis.closeEntry();
+                  }
+                }
+                return true;
+              } finally {
+                if (tmpZip.exists()) tmpZip.delete();
+              }
+            }
+
+            private void downloadDirectFiles(String baseUrl, List<String> files, File tmpDir) throws Exception {
+              String normalizedBase = baseUrl.endsWith("/") ? baseUrl : baseUrl + "/";
+              String canonicalRoot = tmpDir.getCanonicalPath() + File.separator;
+              long estimatedTotal = 550L * 1024L * 1024L;
+              long downloadedTotal = 0;
+
+              for (int i = 0; i < files.size(); i++) {
+                if (cancelled.get()) throw new IOException("Cancelled");
+                String rel = files.get(i);
+                File outFile = new File(tmpDir, rel);
+                if (!outFile.getCanonicalPath().startsWith(canonicalRoot)) {
+                  throw new IOException("Unsafe file path");
+                }
+                File parent = outFile.getParentFile();
+                if (parent != null && !parent.exists()) parent.mkdirs();
+
+                emitProgress(
+                    "downloading",
+                    outFile.getName(),
+                    Math.min(96, (i * 95) / Math.max(1, files.size())),
+                    downloadedTotal,
+                    estimatedTotal,
+                    "Быстрая запись " + outFile.getName() + "…"
+                );
+
+                HttpURLConnection conn = openFollowingRedirects(normalizedBase + rel);
+                int code = conn.getResponseCode();
+                if (code < 200 || code >= 300) {
+                  conn.disconnect();
+                  throw new IOException("HTTP " + code + " for " + rel);
+                }
+
+                long fileLen = Math.max(0, getContentLengthLongCompat(conn));
+                if (fileLen > 1024 * 1024 && fileLen > estimatedTotal) {
+                  estimatedTotal = downloadedTotal + fileLen;
+                }
+
+                try (InputStream in = new BufferedInputStream(conn.getInputStream(), 65536);
+                     BufferedOutputStream out = new BufferedOutputStream(new FileOutputStream(outFile), 65536)) {
+                  byte[] buf = new byte[65536];
+                  int n;
+                  long lastEmit = 0;
+                  while ((n = in.read(buf)) != -1) {
+                    if (cancelled.get()) throw new IOException("Cancelled");
+                    out.write(buf, 0, n);
+                    downloadedTotal += n;
+                    long now = System.currentTimeMillis();
+                    if (now - lastEmit > 150) {
+                      lastEmit = now;
+                      int pct = (int) Math.min(98, (downloadedTotal * 98L) / Math.max(1, estimatedTotal));
+                      emitProgress(
+                          "downloading",
+                          outFile.getName(),
+                          pct,
+                          downloadedTotal,
+                          Math.max(estimatedTotal, downloadedTotal),
+                          "Сохранение " + outFile.getName() + " в APK…"
+                      );
+                    }
+                  }
+                } finally {
+                  conn.disconnect();
+                }
+              }
+            }
+
+            @PluginMethod
+            public void getStatus(PluginCall call) {
+              String modelId = safeModelId(call.getString("modelId"));
+              JSObject res = new JSObject();
+              if (modelId.isEmpty()) {
+                res.put("installed", false);
+                res.put("modelId", "");
+                res.put("sizeBytes", 0);
+                res.put("filesCount", 0);
+                call.resolve(res);
+                return;
+              }
+              File targetDir = new File(getGemmaRoot(), modelId);
+              File manifestFile = new File(targetDir, "manifest.json");
+              boolean installed = manifestFile.exists() && targetDir.isDirectory();
+              res.put("installed", installed);
+              res.put("modelId", modelId);
+              res.put("sizeBytes", installed ? dirSize(targetDir) : 0);
+              res.put("filesCount", installed ? countFiles(targetDir) : 0);
+              res.put("localBaseUrl", installed ? getLocalBaseUrl() : JSONObject.NULL);
+              if (installed) {
+                try (FileInputStream fis = new FileInputStream(manifestFile)) {
+                  byte[] data = new byte[(int) Math.min(4096, manifestFile.length())];
+                  int len = fis.read(data);
+                  if (len > 0) {
+                    JSONObject manifest = new JSONObject(new String(data, 0, len, StandardCharsets.UTF_8));
+                    res.put("variant", manifest.optString("variant", "fp16"));
+                    res.put("source", manifest.optString("source", "archive"));
+                  }
+                } catch (Exception ignored) {
+                }
+              }
+              call.resolve(res);
+            }
+
+            @PluginMethod
+            public void downloadAndExtract(PluginCall call) {
+              String modelId = safeModelId(call.getString("modelId"));
+              String variant = call.getString("variant", "fp16");
+              String archiveUrl = call.getString("archiveUrl", "");
+              String baseUrl = call.getString("baseUrl", "");
+              JSArray filesArr = call.getArray("files");
+
+              if (modelId.isEmpty()) {
+                call.reject("Invalid modelId");
+                return;
+              }
+
+              List<String> files = new ArrayList<>();
+              if (filesArr != null) {
+                for (int i = 0; i < filesArr.length(); i++) {
+                  String item = filesArr.optString(i, "");
+                  if (!item.isEmpty()) files.add(item);
+                }
+              }
+
+              cancelled.set(false);
+              executor.execute(() -> {
+                File root = getGemmaRoot();
+                File targetDir = new File(root, modelId);
+                File tmpDir = new File(root, modelId + ".tmp");
+                deleteRecursive(tmpDir);
+                tmpDir.mkdirs();
+
+                try {
+                  String usedSource = "archive";
+                  boolean unzipped = tryDownloadAndUnzip(archiveUrl, tmpDir);
+                  if (!unzipped) {
+                    usedSource = "native-files";
+                    emitProgress("downloading", null, 3, 0, 0, "Архив не найден — скачиваю файлы напрямую в приложение…");
+                    downloadDirectFiles(baseUrl, files, tmpDir);
+                  }
+
+                  JSONObject manifest = new JSONObject();
+                  manifest.put("modelId", modelId);
+                  manifest.put("variant", variant);
+                  manifest.put("source", usedSource);
+                  manifest.put("installedAt", System.currentTimeMillis());
+                  try (FileOutputStream fos = new FileOutputStream(new File(tmpDir, "manifest.json"))) {
+                    fos.write(manifest.toString().getBytes(StandardCharsets.UTF_8));
+                  }
+
+                  deleteRecursive(targetDir);
+                  if (!tmpDir.renameTo(targetDir)) {
+                    throw new IOException("Failed to finalize model directory");
+                  }
+
+                  long size = dirSize(targetDir);
+                  JSObject out = new JSObject();
+                  out.put("installed", true);
+                  out.put("source", usedSource);
+                  out.put("sizeBytes", size);
+                  out.put("localBaseUrl", getLocalBaseUrl());
+                  call.resolve(out);
+                } catch (Exception e) {
+                  deleteRecursive(tmpDir);
+                  call.reject(e.getMessage() != null ? e.getMessage() : "Fast download failed");
+                }
+              });
+            }
+
+            @PluginMethod
+            public void deleteBundle(PluginCall call) {
+              String modelId = safeModelId(call.getString("modelId"));
+              if (!modelId.isEmpty()) {
+                deleteRecursive(new File(getGemmaRoot(), modelId));
+                deleteRecursive(new File(getGemmaRoot(), modelId + ".tmp"));
+              }
+              JSObject res = new JSObject();
+              res.put("deleted", true);
+              call.resolve(res);
+            }
+
+            @PluginMethod
+            public void cancel(PluginCall call) {
+              cancelled.set(true);
+              JSObject res = new JSObject();
+              res.put("cancelled", true);
+              call.resolve(res);
+            }
+          }
+          JAVA
+          cat <<'JAVA' > android/app/src/main/java/ru/prototypika/app/MainActivity.java
+          package ru.prototypika.app;
+
+          import android.os.Bundle;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+            @Override
+            public void onCreate(Bundle savedInstanceState) {
+              registerPlugin(GemmaBundlePlugin.class);
+              super.onCreate(savedInstanceState);
+            }
+          }
+          JAVA
           node <<'NODE'
           const fs = require('fs');
           const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));

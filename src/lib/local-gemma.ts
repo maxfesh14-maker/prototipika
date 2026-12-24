@@ -560,10 +560,18 @@ export async function checkGemmaDeviceCompatibility(): Promise<GemmaDeviceReport
 async function configureTransformersEnv(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   transformers: any,
+  localBaseUrl?: string,
 ): Promise<void> {
   const env = transformers.env;
-  env.allowLocalModels = false;
-  // Always download fresh directly into runtime memory (no browser Cache Storage on Android)
+  if (localBaseUrl) {
+    env.allowLocalModels = true;
+    env.allowRemoteModels = false;
+    env.localModelPath = localBaseUrl.endsWith('/') ? localBaseUrl : `${localBaseUrl}/`;
+  } else {
+    env.allowLocalModels = false;
+    env.allowRemoteModels = true;
+  }
+  // Never store weights inside browser Cache Storage on Android
   env.useBrowserCache = false;
   env.useWasmCache = false;
 
@@ -673,6 +681,84 @@ async function loadGemmaPipeline(
   });
 
   return activeRuntime;
+}
+
+export async function loadGemmaFromLocalBundle(
+  modelKey: GemmaModelKey,
+  backend: 'webgpu' | 'wasm',
+  dtype: 'fp16' | 'q4f16',
+  localBaseUrl: string,
+  onProgress?: (p: GemmaDownloadProgress) => void,
+): Promise<LoadedGemmaRuntime> {
+  if (isGemmaBusy) {
+    throw makeFriendlyError(
+      'Gemma сейчас отвечает на сообщение. Дождитесь завершения и повторите.',
+      'Concurrent load while inference active',
+    );
+  }
+
+  const gen = ++loadGeneration;
+  await disposeActiveRuntime();
+
+  const spec = GEMMA_MODELS.find((m) => m.id === modelKey) ?? GEMMA_MODELS[0];
+  onProgress?.({
+    status: 'loading',
+    percent: 15,
+    message: `Открываю ${spec.label} из файлов приложения…`,
+  });
+
+  try {
+    const transformers = await import('@huggingface/transformers');
+    await configureTransformersEnv(transformers, localBaseUrl);
+
+    if (gen !== loadGeneration) {
+      throw makeFriendlyError('Загрузка отменена.', 'Cancelled by newer request');
+    }
+
+    const generator = await transformers.pipeline('text-generation', spec.id, {
+      device: backend,
+      dtype,
+      progress_callback: (info: { status?: string; file?: string }) => {
+        if (gen !== loadGeneration) return;
+        const shortName = (info.file || 'model').split('/').pop() || 'model';
+        if (info.status === 'ready') {
+          onProgress?.({
+            status: 'loading',
+            percent: 98,
+            message: 'Инициализация модели в памяти…',
+          });
+        } else {
+          onProgress?.({
+            status: 'loading',
+            percent: 65,
+            message: `Чтение ${shortName} из APK…`,
+          });
+        }
+      },
+    });
+
+    if (gen !== loadGeneration) {
+      if (generator && typeof generator.dispose === 'function') {
+        try {
+          await generator.dispose();
+        } catch {
+          // Ignore
+        }
+      }
+      throw makeFriendlyError('Загрузка отменена.', 'Cancelled after load');
+    }
+
+    activeRuntime = { modelKey: spec.id, backend, dtype, generator };
+    onProgress?.({
+      status: 'ready',
+      percent: 100,
+      message: `${spec.label} запущена из файлов APK (${backend.toUpperCase()}, ${dtype})`,
+    });
+    return activeRuntime;
+  } catch (error) {
+    const formatted = formatGemmaError(error);
+    throw makeFriendlyError(formatted.message, formatted.detail);
+  }
 }
 
 interface LoadAttempt {

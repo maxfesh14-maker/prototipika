@@ -3,8 +3,10 @@ import {
   AlertTriangle,
   CheckCircle2,
   Cloud,
+  Copy,
   Cpu,
   Download,
+  ExternalLink,
   Flame,
   Loader2,
   RefreshCw,
@@ -14,9 +16,11 @@ import {
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { triggerHaptic } from '@/lib/android-settings';
+import { copyTextToClipboard } from '@/lib/clipboard';
 import {
   checkGemma4Compatibility,
   downloadGemma4Onnx,
+  FIREBASE_AI_LOGIC_CONSOLE_URL,
   formatFirebaseGemmaError,
   getGemma4Source,
   isGemma4OnnxLoaded,
@@ -306,6 +310,41 @@ export function Gemma4Sheet({
               Прямое скачивание в память без кэша. Нужно 8+ ГБ ОЗУ и WebGPU (на слабых телефонах лучше Gemma 3 270M).
             </p>
           </button>
+          {source === 'firebase-hybrid' && (
+            <div className="space-y-2 rounded-2xl border border-amber-400/30 bg-amber-400/[0.06] p-3 text-xs leading-relaxed text-amber-100/90">
+              <p className="text-foreground/90">
+                Для облачного ответа нужно включить <strong>AI Logic</strong> в консоли Firebase проекта{' '}
+                <span className="font-mono text-[11px] text-amber-200">ultimate-raceway-gc43l</span>{' '}
+                (если консоль недоступна или регион ограничен — API вернёт{' '}
+                <span className="font-mono text-[11px]">403 ACCESS_DENIED</span>, и лучше использовать{' '}
+                <strong>Gemma 3 270M</strong>).
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <a
+                  href={FIREBASE_AI_LOGIC_CONSOLE_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="m3-press inline-flex h-9 items-center gap-1.5 rounded-xl border border-amber-300/35 bg-black/25 px-3 text-[11px] font-medium text-foreground hover:border-acid/60"
+                >
+                  <ExternalLink className="h-3.5 w-3.5 text-amber-300" />
+                  Открыть AI Logic
+                </a>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    triggerHaptic(8, hapticsEnabled);
+                    const ok = await copyTextToClipboard(FIREBASE_AI_LOGIC_CONSOLE_URL);
+                    if (ok) toast.success('Ссылка скопирована');
+                    else toast.error('Не удалось скопировать ссылку');
+                  }}
+                  className="m3-press inline-flex h-9 items-center gap-1.5 rounded-xl border border-white/15 bg-black/25 px-3 text-[11px] font-medium text-foreground/90 hover:text-acid"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  Скопировать ссылку
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {downloading && progress && (

@@ -25,6 +25,8 @@ export interface Gemma4Progress {
 }
 
 export const GEMMA4_ONNX_REPO = 'onnx-community/gemma-4-E2B-it-ONNX';
+export const FIREBASE_AI_LOGIC_CONSOLE_URL =
+  'https://console.firebase.google.com/project/ultimate-raceway-gc43l/ailogic';
 
 interface LoadedOnnxGemma4 {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -207,9 +209,16 @@ export async function checkGemma4Compatibility(): Promise<Gemma4CompatReport> {
   };
 }
 
+export type FirebaseGemmaErrorCode =
+  | 'AI_LOGIC_DENIED'
+  | 'PROMPT_API_MISSING'
+  | 'ONNX_UNSUPPORTED'
+  | 'GENERAL';
+
 export function formatFirebaseGemmaError(error: unknown): {
   message: string;
   detail: string;
+  code?: FirebaseGemmaErrorCode;
 } {
   const raw =
     error instanceof Error
@@ -222,6 +231,7 @@ export function formatFirebaseGemmaError(error: unknown): {
     return {
       message: raw,
       detail: (error as Error & { detail?: string }).detail || raw,
+      code: (error as Error & { code?: FirebaseGemmaErrorCode }).code,
     };
   }
   if (/local languagemodel api not available|languagemodel|no on-device|unavailable/i.test(raw)) {
@@ -229,32 +239,37 @@ export function formatFirebaseGemmaError(error: unknown): {
       message:
         'В этом браузере или Android WebView нет встроенного Prompt API (AICore), поэтому локальный режим Firebase не поддерживается. Используйте «Гибрид (Firebase)», Gemma 3 270M (CPU fp16) или «Движок».',
       detail: raw,
+      code: 'PROMPT_API_MISSING',
     };
   }
   if (/gatherblockquantized|matmulnbits/i.test(raw)) {
     return {
       message:
-        'Квантизованный ONNX-граф Gemma 4 E2B не поддерживается на CPU (WASM). Используйте «Гибрид (Firebase)» или компактную Gemma 3 270M.',
+        'Квантизованный ONNX-граф Gemma 4 E2B не поддерживается на CPU (WASM). Используйте Gemma 3 270M (CPU fp16) или «Движок».',
       detail: raw,
+      code: 'ONNX_UNSUPPORTED',
     };
   }
-  if (/firebaseai|vertexai|api has not been used|not enabled|api-not-enabled|403|permission/i.test(raw)) {
+  if (/firebaseai|vertexai|api has not been used|not enabled|api-not-enabled|access_denied|403|permission/i.test(raw)) {
     return {
       message:
-        'Firebase AI Logic API ещё не включён в консоли Firebase (проект ultimate-raceway-gc43l). Включите AI Logic в Firebase Console, чтобы работал облачный откат в гибридном режиме.',
+        'Облачный Firebase AI Logic (firebasevertexai.googleapis.com) вернул 403 ACCESS_DENIED. Возможны 2 причины: 1) API AI Logic не включён в Firebase Console (проект ultimate-raceway-gc43l); 2) Google ограничивает доступ по правам проекта или региону (без VPN). Пока используйте локальную Gemma 3 270M (CPU fp16) или «Движок».',
       detail: raw,
+      code: 'AI_LOGIC_DENIED',
     };
   }
   if (/quota|429|resource-exhausted/i.test(raw)) {
     return {
       message: 'Временно исчерпана квота Firebase AI Logic. Попробуйте позже.',
       detail: raw,
+      code: 'GENERAL',
     };
   }
   if (/offline|network|failed to fetch/i.test(raw)) {
     return {
       message: 'Нет подключения к интернету. Проверьте сеть и повторите попытку.',
       detail: raw,
+      code: 'GENERAL',
     };
   }
   if (/out of memory|oom|aborted|rangeerror|device is lost|mapasync/i.test(raw)) {
@@ -262,19 +277,30 @@ export function formatFirebaseGemmaError(error: unknown): {
       message:
         'Недостаточно памяти для Gemma 4 E2B (~3.2–3.7 ГБ). Выберите компактную Gemma 3 270M или Firebase AI Logic.',
       detail: raw,
+      code: 'ONNX_UNSUPPORTED',
     };
   }
   return {
     message:
-      'Не удалось получить ответ от Firebase Gemma 4. Проверьте настройки Firebase AI Logic или переключитесь на Gemma 3 / «Движок».',
+      'Не удалось получить ответ от Firebase Gemma 4. Проверьте настройки Firebase AI Logic или переключитесь на Gemma 3 270M / «Движок».',
     detail: raw,
+    code: 'GENERAL',
   };
 }
 
-function makeFriendlyError(message: string, detail: string) {
-  const err = new Error(message) as Error & { isFriendly: boolean; detail: string };
+function makeFriendlyError(
+  message: string,
+  detail: string,
+  code?: FirebaseGemmaErrorCode,
+) {
+  const err = new Error(message) as Error & {
+    isFriendly: boolean;
+    detail: string;
+    code?: FirebaseGemmaErrorCode;
+  };
   err.isFriendly = true;
   err.detail = detail;
+  err.code = code;
   return err;
 }
 
@@ -480,6 +506,7 @@ export async function generateWithFirebaseGemma4({
         throw makeFriendlyError(
           'В этом Android WebView или браузере нет встроенного Prompt API (AICore). Переключите режим Gemma 4 на «Гибрид (Firebase)» или используйте Gemma 3 270M / «Движок».',
           'globalThis.LanguageModel is undefined in Android WebView',
+          'PROMPT_API_MISSING',
         );
       }
 
@@ -559,7 +586,7 @@ export async function generateWithFirebaseGemma4({
     };
   } catch (error) {
     const formatted = formatFirebaseGemmaError(error);
-    throw makeFriendlyError(formatted.message, formatted.detail);
+    throw makeFriendlyError(formatted.message, formatted.detail, formatted.code);
   } finally {
     isBusy = false;
   }

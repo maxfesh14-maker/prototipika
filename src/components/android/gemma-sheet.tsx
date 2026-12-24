@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  Archive,
   CheckCircle2,
   Cpu,
   Download,
   Loader2,
+  Lock,
   MemoryStick,
   RefreshCw,
   Trash2,
@@ -25,6 +27,7 @@ import {
   getGemmaBackendPreference,
   getLoadedGemmaBackend,
   getLoadedGemmaModel,
+  loadGemmaFromLocalBundle,
   setGemmaBackendPreference,
   unloadGemma,
   type GemmaBackendPreference,
@@ -32,6 +35,19 @@ import {
   type GemmaDownloadProgress,
   type GemmaModelKey,
 } from '@/lib/local-gemma';
+import {
+  cancelGemmaBundle,
+  deleteGemmaBundle,
+  downloadAndExtractGemmaBundle,
+  getCustomArchiveUrl,
+  getGemmaDownloadMode,
+  getInstalledGemmaBundle,
+  isNativeGemmaBundleAvailable,
+  setCustomArchiveUrl,
+  setGemmaDownloadMode,
+  type GemmaBundleStatus,
+  type GemmaDownloadMode,
+} from '@/lib/gemma-bundle';
 import { triggerHaptic } from '@/lib/android-settings';
 
 function StatusIcon({ status }: { status: 'pass' | 'warn' | 'fail' }) {
@@ -70,6 +86,18 @@ export function GemmaSheet({
   const [loadedBackend, setLoadedBackend] = useState<'webgpu' | 'wasm' | null>(() =>
     getLoadedGemmaBackend(),
   );
+  const nativeApkAvailable = isNativeGemmaBundleAvailable();
+  const [downloadMode, setDownloadMode] = useState<GemmaDownloadMode>(() =>
+    getGemmaDownloadMode(),
+  );
+  const [bundleStatus, setBundleStatus] = useState<GemmaBundleStatus | null>(null);
+  const [customZipUrl, setCustomZipUrl] = useState(() => getCustomArchiveUrl());
+
+  const refreshBundleStatus = async () => {
+    if (!nativeApkAvailable) return;
+    const status = await getInstalledGemmaBundle('gemma-3-270m');
+    setBundleStatus(status);
+  };
 
   const runCheck = async () => {
     setChecking(true);
@@ -79,6 +107,7 @@ export function GemmaSheet({
       const next = await checkGemmaDeviceCompatibility();
       setReport(next);
       setSelectedModel(next.recommendedModel);
+      await refreshBundleStatus();
     } catch {
       setDownloadError('Не удалось выполнить проверку характеристик устройства.');
     } finally {
@@ -95,6 +124,9 @@ export function GemmaSheet({
       setLoadedBackend(getLoadedGemmaBackend());
       setBackendPref(getGemmaBackendPreference());
       setGpuLostBefore(didWebGpuLoseDevicePreviously());
+      setDownloadMode(getGemmaDownloadMode());
+      setCustomZipUrl(getCustomArchiveUrl());
+      void refreshBundleStatus();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -102,10 +134,96 @@ export function GemmaSheet({
   const handleClose = () => {
     if (downloading) {
       cancelPendingGemmaLoad();
+      void cancelGemmaBundle();
       setDownloading(false);
       setProgress(null);
     }
     onClose();
+  };
+
+  const handleFastBundleDownload = async () => {
+    if (!report || downloading) return;
+    if (!nativeApkAvailable) {
+      toast.info('Быстрое скачивание архива доступно только в APK с GitHub.');
+      return;
+    }
+    triggerHaptic(12, hapticsEnabled);
+    setDownloading(true);
+    setDownloadError(null);
+    setDownloadErrorDetail(null);
+
+    const useWebGpu = backendPref === 'webgpu' && report.hasWebGPU;
+    const variant: 'fp16' | 'q4f16' = useWebGpu ? 'q4f16' : 'fp16';
+    const targetBackend: 'webgpu' | 'wasm' = useWebGpu ? 'webgpu' : 'wasm';
+
+    try {
+      let currentStatus = bundleStatus;
+      if (
+        !currentStatus?.installed ||
+        !currentStatus.localBaseUrl ||
+        currentStatus.variant !== variant
+      ) {
+        setCustomArchiveUrl(customZipUrl);
+        setProgress({
+          status: 'downloading',
+          percent: 2,
+          message: 'Подключение к архиву модели…',
+        });
+        currentStatus = await downloadAndExtractGemmaBundle(
+          'gemma-3-270m',
+          variant,
+          (p) => {
+            setProgress({
+              status: p.stage === 'extracting' ? 'loading' : 'downloading',
+              file: p.file,
+              percent: p.percent,
+              loadedMB: p.loadedMB,
+              totalMB: p.totalMB,
+              message: p.message,
+            });
+          },
+        );
+        setBundleStatus(currentStatus);
+      }
+
+      if (!currentStatus.localBaseUrl) {
+        throw new Error('Не найден локальный путь к распакованным файлам APK.');
+      }
+
+      const rt = await loadGemmaFromLocalBundle(
+        'gemma-3-270m',
+        targetBackend,
+        variant,
+        currentStatus.localBaseUrl,
+        (p) => setProgress(p),
+      );
+      setSelectedModel('gemma-3-270m');
+      setLoadedModel(rt.modelKey);
+      setLoadedBackend(rt.backend);
+      toast.success('Gemma 3 запущена из файлов приложения');
+      onReady?.(rt.modelKey);
+    } catch (error) {
+      const formatted = formatGemmaError(error);
+      setDownloadError(formatted.message);
+      setDownloadErrorDetail(
+        formatted.detail && formatted.detail !== formatted.message ? formatted.detail : null,
+      );
+      setProgress(null);
+      toast.error('Ошибка быстрого скачивания');
+    } finally {
+      setDownloading(false);
+    }
+  };
+
+  const handleDeleteBundle = async () => {
+    triggerHaptic(10, hapticsEnabled);
+    await unloadGemma();
+    await deleteGemmaBundle('gemma-3-270m');
+    setLoadedModel(null);
+    setLoadedBackend(null);
+    setBundleStatus(null);
+    setProgress(null);
+    toast.success('Файлы модели удалены из приложения');
   };
 
   const handleDownload = async () => {
@@ -210,7 +328,11 @@ export function GemmaSheet({
       open={open}
       onClose={handleClose}
       title="Локальная ИИ Gemma"
-      description="Скачивается напрямую в память Android при запуске (без кэша)"
+      description={
+        downloadMode === 'fast-apk' && nativeApkAvailable
+          ? 'Быстрый архив: распаковка прямо в файлы Android APK'
+          : 'Скачивается напрямую в память Android при запуске (без кэша)'
+      }
     >
       <div className="space-y-4">
         {/* Verdict Banner */}
@@ -301,6 +423,90 @@ export function GemmaSheet({
             })}
           </div>
         )}
+
+        {/* Download Mode Selector */}
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-muted-foreground">Режим скачивания</span>
+            {!nativeApkAvailable && (
+              <span className="inline-flex items-center gap-1 text-[10.5px] text-amber-300/90">
+                <Lock className="h-3 w-3" />
+                Архив — только в APK с GitHub
+              </span>
+            )}
+          </div>
+          <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-border bg-background/50 p-1">
+            <button
+              type="button"
+              disabled={downloading}
+              onClick={() => {
+                triggerHaptic(8, hapticsEnabled);
+                setDownloadMode('direct');
+                setGemmaDownloadMode('direct');
+              }}
+              className={cn(
+                'm3-press flex h-10 items-center justify-center gap-1.5 rounded-xl px-2 text-xs font-medium',
+                downloadMode === 'direct'
+                  ? 'bg-primary text-primary-foreground'
+                  : 'text-muted-foreground hover:text-foreground',
+              )}
+            >
+              <Download className="h-3.5 w-3.5" />
+              Прямое в ОЗУ
+            </button>
+            <button
+              type="button"
+              disabled={downloading || !nativeApkAvailable}
+              onClick={() => {
+                triggerHaptic(8, hapticsEnabled);
+                setDownloadMode('fast-apk');
+                setGemmaDownloadMode('fast-apk');
+                setSelectedModel('gemma-3-270m');
+              }}
+              className={cn(
+                'm3-press flex h-10 items-center justify-center gap-1.5 rounded-xl px-2 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50',
+                downloadMode === 'fast-apk' && nativeApkAvailable
+                  ? 'bg-primary text-primary-foreground'
+                  : 'text-muted-foreground hover:text-foreground',
+              )}
+            >
+              <Archive className="h-3.5 w-3.5" />
+              Быстрое (APK)
+            </button>
+          </div>
+          {downloadMode === 'fast-apk' && nativeApkAvailable && (
+            <div className="space-y-2 rounded-2xl border border-acid/25 bg-acid/[0.05] p-3 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-foreground">
+                  Файлы приложения (Gemma 3 270M)
+                </span>
+                <span className="font-mono text-[11px] text-acid">
+                  {bundleStatus?.installed
+                    ? `${Math.round(bundleStatus.sizeBytes / (1024 * 1024))} МБ · ${bundleStatus.variant || 'fp16'}`
+                    : 'Не скачана'}
+                </span>
+              </div>
+              <p className="text-[11px] leading-snug text-muted-foreground">
+                Скачивает ZIP-архив из GitHub Releases и распаковывает его прямо в память APK (если архив ещё не опубликован, сохранит файлы напрямую в приложение).
+              </p>
+              <details className="text-[11px] text-muted-foreground">
+                <summary className="cursor-pointer select-none hover:text-foreground">
+                  Своя ссылка на ZIP-архив (необязательно)
+                </summary>
+                <input
+                  type="url"
+                  value={customZipUrl}
+                  onChange={(e) => {
+                    setCustomZipUrl(e.target.value);
+                    setCustomArchiveUrl(e.target.value);
+                  }}
+                  placeholder="https://github.com/.../gemma-3-270m-fp16.zip"
+                  className="mt-1.5 h-9 w-full rounded-xl border border-border bg-background px-3 font-mono text-[11px] text-foreground placeholder:text-muted-foreground/60 focus:border-acid/60 focus:outline-none"
+                />
+              </details>
+            </div>
+          )}
+        </div>
 
         {/* Model Selector */}
         <div className="space-y-2">
@@ -469,6 +675,22 @@ export function GemmaSheet({
               Использовать {GEMMA_MODELS.find((m) => m.id === selectedModel)?.label}
               {loadedBackend ? ` (${loadedBackend.toUpperCase()})` : ''}
             </button>
+          ) : downloadMode === 'fast-apk' && nativeApkAvailable ? (
+            <button
+              type="button"
+              disabled={downloading || checking || !report || report.verdict === 'unsupported'}
+              onClick={() => void handleFastBundleDownload()}
+              className="m3-press inline-flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-primary px-5 text-sm font-semibold text-primary-foreground disabled:pointer-events-none disabled:opacity-45"
+            >
+              {downloading ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Archive className="h-4 w-4" />
+              )}
+              {bundleStatus?.installed
+                ? 'Запустить из файлов приложения'
+                : 'Быстро скачать и распаковать в APK'}
+            </button>
           ) : (
             <button
               type="button"
@@ -493,6 +715,17 @@ export function GemmaSheet({
             >
               <Trash2 className="h-4 w-4" />
               Выгрузить модель из памяти
+            </button>
+          )}
+
+          {nativeApkAvailable && bundleStatus?.installed && !downloading && (
+            <button
+              type="button"
+              onClick={() => void handleDeleteBundle()}
+              className="m3-press inline-flex h-11 w-full items-center justify-center gap-2 rounded-2xl border border-destructive/30 bg-destructive/10 px-4 text-xs font-medium text-destructive hover:bg-destructive/20"
+            >
+              <Trash2 className="h-4 w-4" />
+              Удалить распакованные файлы ({Math.round(bundleStatus.sizeBytes / (1024 * 1024))} МБ)
             </button>
           )}
         </div>
