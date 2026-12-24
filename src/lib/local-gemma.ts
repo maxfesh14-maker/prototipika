@@ -23,8 +23,8 @@ export const GEMMA_MODELS: GemmaModelSpec[] = [
     shortLabel: '270M',
     description: 'Компактная модель для телефонов Android и быстрых ответов.',
     sizeLabelWebGPU: '~273 МБ',
-    sizeLabelFallback: '~323 МБ',
-    requiredStorageMB: 450,
+    sizeLabelFallback: '~544 МБ',
+    requiredStorageMB: 650,
     recommendedRamGB: 3,
     maxNewTokens: 520,
   },
@@ -35,8 +35,8 @@ export const GEMMA_MODELS: GemmaModelSpec[] = [
     shortLabel: '1B',
     description: 'Умнее и лучше пишет по-русски и HTML. Нужен WebGPU и 6+ ГБ ОЗУ.',
     sizeLabelWebGPU: '~763 МБ',
-    sizeLabelFallback: '~763 МБ',
-    requiredStorageMB: 1100,
+    sizeLabelFallback: '~1.94 ГБ',
+    requiredStorageMB: 2100,
     recommendedRamGB: 6,
     maxNewTokens: 820,
   },
@@ -85,7 +85,7 @@ export interface GemmaDownloadProgress {
 interface LoadedGemmaRuntime {
   modelKey: GemmaModelKey;
   backend: 'webgpu' | 'wasm';
-  dtype: 'q4f16' | 'q4' | 'q8';
+  dtype: 'q4f16' | 'q4' | 'q8' | 'fp16';
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   generator: any;
 }
@@ -268,10 +268,17 @@ export function formatGemmaError(error: unknown): FormattedGemmaError {
       detail: raw,
     };
   }
+  if (/gatherblockquantized|matmulnbits/i.test(raw)) {
+    return {
+      message:
+        'Квантизованный граф модели (q4/q8) не поддерживается на CPU/WASM этого телефона. Используется совместимый fp16-граф (~544 МБ) — повторите загрузку или выберите встроенный «Движок».',
+      detail: raw,
+    };
+  }
   if (isWasmQuantOpError(error)) {
     return {
       message:
-        'Ошибка выполнения операции нейросети на этом телефоне. Попробуйте повторить загрузку в CPU или выбрать встроенный «Движок».',
+        'Ошибка выполнения операции нейросети на этом телефоне. Попробуйте повторить загрузку в CPU (fp16) или выбрать встроенный «Движок».',
       detail: raw,
     };
   }
@@ -524,7 +531,7 @@ export async function checkGemmaDeviceCompatibility(): Promise<GemmaDeviceReport
   } else {
     verdict = 'limited';
     summary =
-      'Подойдёт компактная Gemma 3 270M (~323 МБ) в стабильном режиме CPU/WASM.';
+      'Подойдёт компактная Gemma 3 270M (~544 МБ, fp16) в стабильном режиме CPU/WASM.';
   }
 
   // On Android always recommend the compact 270M model and stable WASM runtime by default
@@ -579,7 +586,7 @@ async function configureTransformersEnv(
 async function loadGemmaPipeline(
   spec: GemmaModelSpec,
   backend: 'webgpu' | 'wasm',
-  dtype: 'q4f16' | 'q4' | 'q8',
+  dtype: 'q4f16' | 'q4' | 'q8' | 'fp16',
   gen: number,
   onProgress?: (p: GemmaDownloadProgress) => void,
 ): Promise<LoadedGemmaRuntime> {
@@ -671,7 +678,7 @@ async function loadGemmaPipeline(
 interface LoadAttempt {
   spec: GemmaModelSpec;
   backend: 'webgpu' | 'wasm';
-  dtype: 'q4f16' | 'q4' | 'q8';
+  dtype: 'q4f16' | 'q4' | 'q8' | 'fp16';
   reason?: string;
 }
 
@@ -715,6 +722,22 @@ export async function downloadAndLoadGemma(
   const spec = GEMMA_MODELS.find((m) => m.id === modelKey) ?? GEMMA_MODELS[0];
   const smallSpec = GEMMA_MODELS[0];
 
+  // If already loaded with the effective target runtime, reuse it immediately
+  const effectiveModelKey: GemmaModelKey =
+    desiredBackend === 'wasm' ? smallSpec.id : spec.id;
+  if (
+    activeRuntime &&
+    activeRuntime.modelKey === effectiveModelKey &&
+    activeRuntime.backend === desiredBackend
+  ) {
+    onProgress?.({
+      status: 'ready',
+      percent: 100,
+      message: 'Модель уже загружена в память.',
+    });
+    return activeRuntime;
+  }
+
   const attempts: LoadAttempt[] = [];
   if (desiredBackend === 'webgpu') {
     if (report.hasShaderF16) {
@@ -728,33 +751,25 @@ export async function downloadAndLoadGemma(
     } else {
       attempts.push({ spec, backend: 'webgpu', dtype: 'q4' });
     }
+    // On Android WASM CPU, q4/q8 graphs contain GatherBlockQuantized/MatMulNBits which fail;
+    // model_fp16.onnx (~544 MB) uses only standard Gather/MatMul operators supported by WASM.
     attempts.push({
       spec: smallSpec,
       backend: 'wasm',
-      dtype: 'q4',
-      reason: 'WebGPU недоступен или перегружен — переключаю на CPU (WASM q4)…',
-    });
-    attempts.push({
-      spec: smallSpec,
-      backend: 'wasm',
-      dtype: 'q8',
-      reason: 'WASM q4 не поддерживается — пробую совместимый CPU (q8)…',
+      dtype: 'fp16',
+      reason: 'WebGPU недоступен или перегружен — переключаю на совместимый CPU (fp16, ~544 МБ)…',
     });
   } else {
-    attempts.push({ spec, backend: 'wasm', dtype: 'q4' });
-    if (spec.id === 'gemma-3-1b') {
-      attempts.push({
-        spec: smallSpec,
-        backend: 'wasm',
-        dtype: 'q4',
-        reason: 'Не хватило ресурсов для 1B на CPU — пробую компактную Gemma 3 270M…',
-      });
-    }
+    // Skip q4 and q8 completely on WASM CPU to avoid GatherBlockQuantized ERROR_CODE: 9.
+    // Always use Gemma 3 270M fp16 (~544 MB) on CPU since 1B fp16 is ~1.94 GB.
     attempts.push({
       spec: smallSpec,
       backend: 'wasm',
-      dtype: 'q8',
-      reason: 'WASM q4 не поддерживается — пробую совместимый CPU (q8)…',
+      dtype: 'fp16',
+      reason:
+        spec.id === 'gemma-3-1b'
+          ? 'На CPU (WASM) вместо 1B fp16 (~1.94 ГБ) запускаю компактную Gemma 3 270M fp16 (~544 МБ)…'
+          : undefined,
     });
   }
 
@@ -972,31 +987,20 @@ export async function generateWithLocalGemma({
         (isWebGpuDeviceLostError(firstError) || isMemoryOrAbortError(firstError))
       ) {
         markWebGpuLost();
-        try {
-          const wasmRuntime = await loadGemmaPipeline(GEMMA_MODELS[0], 'wasm', 'q4', gen);
-          rawText = await runInference(wasmRuntime);
-          fallbackNote =
-            '\n\n(WebGPU потерял видеопамять — автоматически переключил Gemma на стабильный CPU/WASM.)';
-        } catch (secondError) {
-          if (isWasmQuantOpError(secondError) || isMemoryOrAbortError(secondError)) {
-            const q8Runtime = await loadGemmaPipeline(GEMMA_MODELS[0], 'wasm', 'q8', gen);
-            rawText = await runInference(q8Runtime);
-            fallbackNote =
-              '\n\n(Автоматически переключил Gemma на совместимый режим CPU q8.)';
-          } else {
-            throw secondError;
-          }
-        }
+        const wasmRuntime = await loadGemmaPipeline(GEMMA_MODELS[0], 'wasm', 'fp16', gen);
+        rawText = await runInference(wasmRuntime);
+        fallbackNote =
+          '\n\n(WebGPU потерял видеопамять — автоматически переключил Gemma на совместимый CPU/WASM fp16.)';
       } else if (
         current &&
         current.backend === 'wasm' &&
-        (current.dtype === 'q4' || current.modelKey === 'gemma-3-1b') &&
+        current.dtype !== 'fp16' &&
         (isWasmQuantOpError(firstError) || isMemoryOrAbortError(firstError))
       ) {
-        const q8Runtime = await loadGemmaPipeline(GEMMA_MODELS[0], 'wasm', 'q8', gen);
-        rawText = await runInference(q8Runtime);
+        const fp16Runtime = await loadGemmaPipeline(GEMMA_MODELS[0], 'wasm', 'fp16', gen);
+        rawText = await runInference(fp16Runtime);
         fallbackNote =
-          '\n\n(Автоматически переключил Gemma на совместимый режим CPU q8.)';
+          '\n\n(Автоматически переключил Gemma на совместимый режим CPU fp16.)';
       } else {
         throw firstError;
       }

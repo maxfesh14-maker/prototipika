@@ -36,9 +36,19 @@ interface LoadedOnnxGemma4 {
 }
 
 let activeOnnxGemma4: LoadedOnnxGemma4 | null = null;
-let selectedSource: Gemma4Source = 'firebase-on-device';
+let selectedSource: Gemma4Source = 'firebase-hybrid';
 let isBusy = false;
 let loadGen = 0;
+
+export function hasSystemPromptApi(): boolean {
+  return (
+    typeof globalThis !== 'undefined' &&
+    Boolean(
+      (globalThis as unknown as { LanguageModel?: { availability?: unknown } })
+        .LanguageModel,
+    )
+  );
+}
 
 export function getGemma4Source(): Gemma4Source {
   try {
@@ -214,17 +224,24 @@ export function formatFirebaseGemmaError(error: unknown): {
       detail: (error as Error & { detail?: string }).detail || raw,
     };
   }
-  if (/no on-device|not available|languagemodel|unavailable/i.test(raw)) {
+  if (/local languagemodel api not available|languagemodel|no on-device|unavailable/i.test(raw)) {
     return {
       message:
-        'Локальная модель Firebase (Prompt API / AICore) недоступна в этом браузере или WebView. Включите режим «Гибрид (Firebase)» или используйте Gemma 3 270M / «Движок».',
+        'В этом браузере или Android WebView нет встроенного Prompt API (AICore), поэтому локальный режим Firebase не поддерживается. Используйте «Гибрид (Firebase)», Gemma 3 270M (CPU fp16) или «Движок».',
       detail: raw,
     };
   }
-  if (/firebaseai|vertexai|api has not been used|not enabled|403|permission/i.test(raw)) {
+  if (/gatherblockquantized|matmulnbits/i.test(raw)) {
     return {
       message:
-        'Firebase AI Logic API ещё не включён в консоли Firebase (проект ultimate-raceway-gc43l). Включите AI Logic в Firebase Console, чтобы работал гибридный режим.',
+        'Квантизованный ONNX-граф Gemma 4 E2B не поддерживается на CPU (WASM). Используйте «Гибрид (Firebase)» или компактную Gemma 3 270M.',
+      detail: raw,
+    };
+  }
+  if (/firebaseai|vertexai|api has not been used|not enabled|api-not-enabled|403|permission/i.test(raw)) {
+    return {
+      message:
+        'Firebase AI Logic API ещё не включён в консоли Firebase (проект ultimate-raceway-gc43l). Включите AI Logic в Firebase Console, чтобы работал облачный откат в гибридном режиме.',
       detail: raw,
     };
   }
@@ -277,12 +294,17 @@ export async function downloadGemma4Onnx(
       'navigator.onLine is false',
     );
   }
+  if (!report.hasWebGPU) {
+    throw makeFriendlyError(
+      'Прямая Gemma 4 E2B (ONNX q4, ~3.2 ГБ) требует WebGPU — на CPU/WASM её квантизованные операции не поддерживаются. Выберите «Гибрид (Firebase)» или Gemma 3 270M (fp16).',
+      'WebGPU adapter unavailable for Gemma 4 E2B ONNX',
+    );
+  }
 
   await unloadGemma4();
   const gen = ++loadGen;
-  const device: 'webgpu' | 'wasm' = report.hasWebGPU ? 'webgpu' : 'wasm';
-  const dtype: 'q4f16' | 'q4' =
-    device === 'webgpu' && report.hasShaderF16 ? 'q4f16' : 'q4';
+  const device: 'webgpu' | 'wasm' = 'webgpu';
+  const dtype: 'q4f16' | 'q4' = report.hasShaderF16 ? 'q4f16' : 'q4';
 
   try {
     onProgress?.({
@@ -453,29 +475,50 @@ export async function generateWithFirebaseGemma4({
       reply = rawText.replace(/^[\s\S]*?(model|assistant)\s*[:\n]+/i, '').trim();
       sourceLabel = `Gemma 4 E2B (${activeOnnxGemma4.device.toUpperCase()})`;
     } else {
+      const promptApiPresent = hasSystemPromptApi();
+      if (source === 'firebase-on-device' && !promptApiPresent) {
+        throw makeFriendlyError(
+          'В этом Android WebView или браузере нет встроенного Prompt API (AICore). Переключите режим Gemma 4 на «Гибрид (Firebase)» или используйте Gemma 3 270M / «Движок».',
+          'globalThis.LanguageModel is undefined in Android WebView',
+        );
+      }
+
       const { getAI, getGenerativeModel, GoogleAIBackend, InferenceMode } = await import(
         'firebase/ai'
       );
       const ai = getAI(app, { backend: new GoogleAIBackend() });
+
+      // Skip on-device probing when Prompt API is absent so Firebase SDK doesn't throw AI/api-not-enabled
       const mode =
         source === 'firebase-on-device'
           ? InferenceMode.ONLY_ON_DEVICE
-          : InferenceMode.PREFER_ON_DEVICE;
+          : promptApiPresent
+            ? InferenceMode.PREFER_ON_DEVICE
+            : InferenceMode.ONLY_IN_CLOUD;
 
-      const model = getGenerativeModel(ai, {
-        mode,
-        inCloudParams: {
-          model: 'gemini-2.5-flash',
-          systemInstruction: systemPrompt,
-        },
-        onDeviceParams: {
-          createOptions: {
-            initialPrompts: [
-              { role: 'system', content: [{ type: 'text', value: systemPrompt }] },
-            ],
-          },
-        },
-      });
+      const model =
+        mode === InferenceMode.ONLY_IN_CLOUD
+          ? getGenerativeModel(ai, {
+              mode,
+              inCloudParams: {
+                model: 'gemini-2.5-flash',
+                systemInstruction: systemPrompt,
+              },
+            })
+          : getGenerativeModel(ai, {
+              mode,
+              inCloudParams: {
+                model: 'gemini-2.5-flash',
+                systemInstruction: systemPrompt,
+              },
+              onDeviceParams: {
+                createOptions: {
+                  initialPrompts: [
+                    { role: 'system', content: [{ type: 'text', value: systemPrompt }] },
+                  ],
+                },
+              },
+            });
 
       const contextLines = history
         .slice(-4)

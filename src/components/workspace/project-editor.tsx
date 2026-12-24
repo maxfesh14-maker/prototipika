@@ -49,6 +49,7 @@ import {
 import {
   generateWithFirebaseGemma4,
   getGemma4Source,
+  hasSystemPromptApi,
   isGemma4OnnxLoaded,
 } from '@/lib/firebase-gemma';
 import { copyTextToClipboard, formatCloudError } from '@/lib/clipboard';
@@ -796,9 +797,12 @@ export function ProjectEditor({
             type="button"
             onClick={() => {
               triggerHaptic(8, hapticsEnabled);
-              if (engine === 'firebase-gemma') {
+              const g4Source = getGemma4Source();
+              const needsOnDeviceWarning =
+                g4Source === 'firebase-on-device' && !hasSystemPromptApi();
+              if (engine === 'firebase-gemma' || needsOnDeviceWarning) {
                 setGemma4SheetOpen(true);
-              } else if (getGemma4Source() !== 'onnx-direct' || isGemma4OnnxLoaded()) {
+              } else if (g4Source !== 'onnx-direct' || isGemma4OnnxLoaded()) {
                 setEngine('firebase-gemma');
               } else {
                 setGemma4SheetOpen(true);

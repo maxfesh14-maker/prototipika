@@ -440,7 +440,7 @@ export function ProfileScreen({
               <div className="text-xs text-muted-foreground">
                 {gemmaLoaded
                   ? 'Загружена в память Android'
-                  : 'Скачать и запустить напрямую (323–763 МБ)'}
+                  : 'Скачать и запустить напрямую (544–763 МБ)'}
               </div>
             </div>
           </div>

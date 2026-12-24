@@ -61,6 +61,10 @@ export function Gemma4Sheet({
     try {
       const next = await checkGemma4Compatibility();
       setReport(next);
+      if (!next.firebaseOnDeviceReady && getGemma4Source() === 'firebase-on-device') {
+        setSource('firebase-hybrid');
+        setGemma4Source('firebase-hybrid');
+      }
     } finally {
       setChecking(false);
     }
@@ -222,10 +226,10 @@ export function Gemma4Sheet({
 
           <button
             type="button"
-            disabled={downloading}
+            disabled={downloading || Boolean(report && !report.firebaseOnDeviceReady)}
             onClick={() => handleSelectSource('firebase-on-device')}
             className={cn(
-              'm3-press flex w-full flex-col gap-1 rounded-2xl border p-3.5 text-left',
+              'm3-press flex w-full flex-col gap-1 rounded-2xl border p-3.5 text-left disabled:cursor-not-allowed disabled:opacity-55',
               source === 'firebase-on-device'
                 ? 'border-acid bg-acid/10'
                 : 'border-border bg-background/50 hover:border-white/25',
@@ -237,11 +241,15 @@ export function Gemma4Sheet({
                 Firebase · только локально
               </span>
               <span className="font-mono text-[10px] text-muted-foreground">
-                ONLY_ON_DEVICE
+                {report && !report.firebaseOnDeviceReady
+                  ? 'Недоступно в WebView'
+                  : 'ONLY_ON_DEVICE'}
               </span>
             </div>
             <p className="text-xs leading-snug text-muted-foreground">
-              Использует встроенную системную модель через Firebase AI Logic (без скачивания файлов вручную).
+              {report && !report.firebaseOnDeviceReady
+                ? 'В этом браузере/WebView нет встроенного Prompt API (AICore). Выберите «Гибрид» ниже.'
+                : 'Использует встроенную системную модель через Firebase AI Logic (без скачивания файлов вручную).'}
             </p>
           </button>
 
@@ -262,11 +270,15 @@ export function Gemma4Sheet({
                 Firebase · гибрид (авто-откат)
               </span>
               <span className="font-mono text-[10px] text-muted-foreground">
-                PREFER_ON_DEVICE
+                {report && !report.firebaseOnDeviceReady
+                  ? 'ONLY_IN_CLOUD'
+                  : 'PREFER_ON_DEVICE'}
               </span>
             </div>
             <p className="text-xs leading-snug text-muted-foreground">
-              Сначала локально; если в Android WebView нет AICore — обращается к облаку Firebase AI Logic.
+              {report && !report.firebaseOnDeviceReady
+                ? 'На этом устройстве нет AICore — запросы пойдут напрямую в облако Firebase AI Logic (нужно включить AI Logic в Firebase Console).'
+                : 'Сначала локально; если в Android WebView нет AICore — обращается к облаку Firebase AI Logic.'}
             </p>
           </button>
 
