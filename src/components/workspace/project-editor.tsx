@@ -10,6 +10,7 @@ import {
   Cpu,
   Download,
   Eye,
+  Flame,
   Globe,
   Loader2,
   MessageSquare,
@@ -39,11 +40,17 @@ import {
 } from '@/lib/projects';
 import { BottomSheet } from '@/components/android/bottom-sheet';
 import { GemmaSheet } from '@/components/android/gemma-sheet';
+import { Gemma4Sheet } from '@/components/android/gemma4-sheet';
 import {
   generateWithLocalGemma,
   getLoadedGemmaModel,
   syncCachedGemmaModels,
 } from '@/lib/local-gemma';
+import {
+  generateWithFirebaseGemma4,
+  getGemma4Source,
+  isGemma4OnnxLoaded,
+} from '@/lib/firebase-gemma';
 import { copyTextToClipboard, formatCloudError } from '@/lib/clipboard';
 import { triggerHaptic } from '@/lib/android-settings';
 import {
@@ -66,7 +73,8 @@ const ENGINE_LABEL: Record<EngineType, string> = {
   ai: 'ИИ-студия',
   yandexgpt: 'YandexGPT',
   engine: 'Движок',
-  gemma: 'Gemma',
+  gemma: 'Gemma 3',
+  'firebase-gemma': 'Gemma 4',
 };
 
 interface DiagnosticLogPayload {
@@ -199,6 +207,8 @@ export function ProjectEditor({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [gemmaSheetOpen, setGemmaSheetOpen] = useState(false);
   const [gemmaReady, setGemmaReady] = useState(() => Boolean(getLoadedGemmaModel()));
+  const [gemma4SheetOpen, setGemma4SheetOpen] = useState(false);
+  const [gemma4OnnxReady, setGemma4OnnxReady] = useState(() => isGemma4OnnxLoaded());
 
   const [messages, setMessages] = useState<LocalChatMessage[]>(() => {
     if (initialProject) {
@@ -371,6 +381,24 @@ export function ProjectEditor({
         nextSuggestions = res.didUpdateSite
           ? ['Сделай светлее', 'Добавь отзывы', 'Добавь контакты']
           : ['Собери лендинг', 'Сделай магазин', 'Собери дашборд'];
+      } else if (targetEngine === 'firebase-gemma') {
+        const res = await generateWithFirebaseGemma4({
+          message: text,
+          currentPrompt: effectivePrompt,
+          currentLayout: activeLayout,
+          currentTitle: title,
+          currentSlug: slug,
+          currentHtml: html,
+          history: nextHistory
+            .slice(0, -1)
+            .filter((m) => m.id !== 'welcome-new' && m.id !== 'welcome-existing')
+            .slice(-6)
+            .map((m) => ({ role: m.role, content: m.content })),
+        });
+        assistantReply = res.reply;
+        nextSite = res.updatedSite;
+        nextSuggestions = res.suggestions;
+        setLayout(res.layout);
       } else if (targetEngine === 'gemma') {
         const res = await generateWithLocalGemma({
           message: text,
@@ -594,6 +622,10 @@ export function ProjectEditor({
         setGemmaSheetOpen(true);
         return;
       }
+      if (engine === 'firebase-gemma') {
+        setGemma4SheetOpen(true);
+        return;
+      }
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
         setTestResult({
           ok: false,
@@ -670,7 +702,7 @@ export function ProjectEditor({
     <div className="flex h-full min-h-0 flex-col bg-background lg:rounded-[24px] lg:border lg:border-border lg:bg-surface-container">
       {/* Compact Engine Row (Desktop & Mobile) */}
       <div className="shrink-0 space-y-2 border-b border-border px-3 py-2.5">
-        <div className="grid grid-cols-4 gap-1">
+        <div className="grid grid-cols-5 gap-1">
           <button
             type="button"
             disabled={aiMaintenance}
@@ -678,7 +710,7 @@ export function ProjectEditor({
               if (!aiMaintenance) setEngine('ai');
             }}
             className={cn(
-              'm3-press flex min-h-[42px] flex-col items-center justify-center rounded-xl border px-1 py-1 text-[11px] font-medium',
+              'm3-press flex min-h-[42px] flex-col items-center justify-center rounded-xl border px-0.5 py-1 text-[10px] font-medium',
               aiMaintenance
                 ? 'cursor-not-allowed border-amber-400/20 bg-amber-400/[0.04] text-muted-foreground'
                 : engine === 'ai'
@@ -686,7 +718,7 @@ export function ProjectEditor({
                   : 'border-border bg-background/50 text-muted-foreground',
             )}
           >
-            <span className="inline-flex items-center gap-1 whitespace-nowrap">
+            <span className="inline-flex items-center gap-0.5 whitespace-nowrap">
               {aiMaintenance ? (
                 <Wrench className="h-3 w-3 shrink-0 text-amber-400" />
               ) : (
@@ -695,7 +727,7 @@ export function ProjectEditor({
               ИИ
             </span>
             {aiMaintenance && (
-              <span className="text-[9px] leading-tight text-amber-300/85">
+              <span className="text-[8.5px] leading-tight text-amber-300/85">
                 Ремонт
               </span>
             )}
@@ -708,17 +740,17 @@ export function ProjectEditor({
               setEngine('engine');
             }}
             className={cn(
-              'm3-press flex min-h-[42px] flex-col items-center justify-center rounded-xl border px-1 py-1 text-[11px] font-medium',
+              'm3-press flex min-h-[42px] flex-col items-center justify-center rounded-xl border px-0.5 py-1 text-[10px] font-medium',
               engine === 'engine'
                 ? 'border-acid bg-acid/12 text-foreground'
                 : 'border-border bg-background/50 text-muted-foreground',
             )}
           >
-            <span className="inline-flex items-center gap-1 whitespace-nowrap">
+            <span className="inline-flex items-center gap-0.5 whitespace-nowrap">
               <Cpu className="h-3 w-3 shrink-0 text-acid" />
               Движок
             </span>
-            <span className="text-[9px] leading-tight text-acid/90">
+            <span className="text-[8.5px] leading-tight text-acid/90">
               Готов
             </span>
           </button>
@@ -735,28 +767,70 @@ export function ProjectEditor({
               }
             }}
             className={cn(
-              'm3-press flex min-h-[42px] flex-col items-center justify-center rounded-xl border px-1 py-1 text-[11px] font-medium',
+              'm3-press flex min-h-[42px] flex-col items-center justify-center rounded-xl border px-0.5 py-1 text-[10px] font-medium',
               engine === 'gemma'
                 ? 'border-acid bg-acid/12 text-foreground'
                 : 'border-border bg-background/50 text-muted-foreground hover:text-foreground',
             )}
           >
-            <span className="inline-flex items-center gap-1 whitespace-nowrap">
+            <span className="inline-flex items-center gap-0.5 whitespace-nowrap">
               <Sparkles
                 className={cn(
                   'h-3 w-3 shrink-0',
                   gemmaReady || engine === 'gemma' ? 'text-acid' : 'text-muted-foreground',
                 )}
               />
-              Gemma
+              Gemma3
             </span>
             <span
               className={cn(
-                'text-[9px] leading-tight',
+                'text-[8.5px] leading-tight',
                 gemmaReady ? 'text-acid/90' : 'text-muted-foreground',
               )}
             >
               {gemmaReady ? 'Активна' : 'Скачать'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic(8, hapticsEnabled);
+              if (engine === 'firebase-gemma') {
+                setGemma4SheetOpen(true);
+              } else if (getGemma4Source() !== 'onnx-direct' || isGemma4OnnxLoaded()) {
+                setEngine('firebase-gemma');
+              } else {
+                setGemma4SheetOpen(true);
+              }
+            }}
+            className={cn(
+              'm3-press flex min-h-[42px] flex-col items-center justify-center rounded-xl border px-0.5 py-1 text-[10px] font-medium',
+              engine === 'firebase-gemma'
+                ? 'border-acid bg-acid/12 text-foreground'
+                : 'border-border bg-background/50 text-muted-foreground hover:text-foreground',
+            )}
+          >
+            <span className="inline-flex items-center gap-0.5 whitespace-nowrap">
+              <Flame
+                className={cn(
+                  'h-3 w-3 shrink-0',
+                  engine === 'firebase-gemma' || gemma4OnnxReady
+                    ? 'text-acid'
+                    : 'text-muted-foreground',
+                )}
+              />
+              Gemma4
+            </span>
+            <span
+              className={cn(
+                'text-[8.5px] leading-tight',
+                engine === 'firebase-gemma' || gemma4OnnxReady
+                  ? 'text-acid/90'
+                  : 'text-muted-foreground',
+              )}
+            >
+              {gemma4OnnxReady ? 'В ОЗУ' : 'Firebase'}
             </span>
           </button>
 
@@ -767,7 +841,7 @@ export function ProjectEditor({
               if (!yandexMaintenance) setEngine('yandexgpt');
             }}
             className={cn(
-              'm3-press flex min-h-[42px] flex-col items-center justify-center rounded-xl border px-1 py-1 text-[11px] font-medium',
+              'm3-press flex min-h-[42px] flex-col items-center justify-center rounded-xl border px-0.5 py-1 text-[10px] font-medium',
               yandexMaintenance
                 ? 'cursor-not-allowed border-amber-400/20 bg-amber-400/[0.04] text-muted-foreground'
                 : engine === 'yandexgpt'
@@ -775,7 +849,7 @@ export function ProjectEditor({
                   : 'border-border bg-background/50 text-muted-foreground',
             )}
           >
-            <span className="inline-flex items-center gap-1 whitespace-nowrap">
+            <span className="inline-flex items-center gap-0.5 whitespace-nowrap">
               {yandexMaintenance ? (
                 <Wrench className="h-3 w-3 shrink-0 text-amber-400" />
               ) : (
@@ -784,7 +858,7 @@ export function ProjectEditor({
               Yandex
             </span>
             {yandexMaintenance && (
-              <span className="text-[9px] leading-tight text-amber-300/85">
+              <span className="text-[8.5px] leading-tight text-amber-300/85">
                 Ремонт
               </span>
             )}
@@ -1293,7 +1367,19 @@ export function ProjectEditor({
               className="m3-press flex min-h-[52px] w-full items-center gap-3 rounded-2xl px-3.5 text-left text-[15px] font-medium text-foreground hover:bg-white/[0.06]"
             >
               <Sparkles className="h-5 w-5 text-acid" />
-              Локальная ИИ Gemma (проверка / загрузка)
+              Локальная ИИ Gemma 3 (скачивание)
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setSettingsOpen(false);
+                setGemma4SheetOpen(true);
+              }}
+              className="m3-press flex min-h-[52px] w-full items-center gap-3 rounded-2xl px-3.5 text-left text-[15px] font-medium text-foreground hover:bg-white/[0.06]"
+            >
+              <Flame className="h-5 w-5 text-acid" />
+              Gemma 4 · Firebase AI Logic
             </button>
 
             <button
@@ -1356,6 +1442,20 @@ export function ProjectEditor({
           setGemmaReady(true);
           setEngine('gemma');
           setGemmaSheetOpen(false);
+        }}
+      />
+
+      <Gemma4Sheet
+        open={gemma4SheetOpen}
+        onClose={() => {
+          setGemma4SheetOpen(false);
+          setGemma4OnnxReady(isGemma4OnnxLoaded());
+        }}
+        hapticsEnabled={hapticsEnabled}
+        onReady={() => {
+          setGemma4OnnxReady(isGemma4OnnxLoaded());
+          setEngine('firebase-gemma');
+          setGemma4SheetOpen(false);
         }}
       />
     </div>

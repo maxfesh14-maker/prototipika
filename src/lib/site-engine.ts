@@ -1,4 +1,4 @@
-export type EngineType = 'ai' | 'yandexgpt' | 'engine' | 'gemma';
+export type EngineType = 'ai' | 'yandexgpt' | 'engine' | 'gemma' | 'firebase-gemma';
 export type LayoutType = 'landing' | 'dashboard' | 'app' | 'shop';
 
 export interface GeneratedSite {

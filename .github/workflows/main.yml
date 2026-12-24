@@ -106,6 +106,21 @@ jobs:
         run: |
           node ./node_modules/@capacitor/cli/bin/capacitor add android
           echo "sdk.dir=$ANDROID_HOME" > android/local.properties
+          node <<'NODE'
+          const fs = require('fs');
+          const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+          const m = String(pkg.version || '1.1.0').match(/^(\d+)\.(\d+)/);
+          const major = m ? Number(m[1]) : 1;
+          const minor = m ? Number(m[2]) : 1;
+          const vName = `${major}.${minor}`;
+          const vCode = Math.max(1, major * 10 + minor);
+          const gradlePath = 'android/app/build.gradle';
+          let g = fs.readFileSync(gradlePath, 'utf8');
+          g = g.replace(/versionCode\s+\d+/, `versionCode ${vCode}`);
+          g = g.replace(/versionName\s+"[^"]*"/, `versionName "${vName}"`);
+          fs.writeFileSync(gradlePath, g);
+          console.log('Android version synced:', vName, `(code ${vCode})`);
+          NODE
           node ./node_modules/@capacitor/cli/bin/capacitor sync android
 
       - name: Build debug APK

@@ -5,6 +5,7 @@ import {
   Download,
   FileCode2,
   FileText,
+  Flame,
   LogIn,
   LogOut,
   Moon,
@@ -16,7 +17,9 @@ import {
   XCircle,
 } from 'lucide-react';
 import { GemmaSheet } from './gemma-sheet';
+import { Gemma4Sheet } from './gemma4-sheet';
 import { getLoadedGemmaModel, syncCachedGemmaModels } from '@/lib/local-gemma';
+import { isGemma4OnnxLoaded } from '@/lib/firebase-gemma';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/components/auth-dialog';
@@ -31,6 +34,7 @@ import {
   downloadCapacitorConfig,
   downloadTwaManifest,
 } from '@/lib/android-export';
+import { APP_VERSION_CODE, APP_VERSION_NAME } from '@/lib/app-version';
 import { fetchConfigStatus, type BackendConfigStatus } from '@/components/workspace/api';
 import {
   Accordion,
@@ -72,8 +76,10 @@ export function ProfileScreen({
   const { user, openAuth, signOutUser } = useAuth();
   const [testing, setTesting] = useState(false);
   const [gemmaOpen, setGemmaOpen] = useState(false);
+  const [gemma4Open, setGemma4Open] = useState(false);
   const [, setGemmaTick] = useState(0);
   const gemmaLoaded = Boolean(getLoadedGemmaModel());
+  const gemma4Loaded = isGemma4OnnxLoaded();
   const [diag, setDiag] = useState<{
     ok: boolean;
     latencyMs: number;
@@ -442,6 +448,34 @@ export function ProfileScreen({
             {gemmaLoaded ? 'Открыть' : 'Скачать'}
           </span>
         </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            triggerHaptic(10, prefs.haptics);
+            setGemma4Open(true);
+          }}
+          className="m3-press flex min-h-[68px] w-full items-center justify-between gap-3 rounded-[24px] border border-border bg-surface-container px-4 py-3.5 text-left hover:border-acid/45"
+        >
+          <div className="flex min-w-0 items-center gap-3.5">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-acid/15 text-acid">
+              <Flame className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[15px] font-medium text-foreground">
+                Gemma 4 · Firebase AI Logic
+              </div>
+              <div className="text-xs text-muted-foreground">
+                {gemma4Loaded
+                  ? 'Gemma 4 E2B загружена в память'
+                  : '5-й режим: локально / гибрид Firebase или E2B (~3.2 ГБ)'}
+              </div>
+            </div>
+          </div>
+          <span className="shrink-0 rounded-full bg-surface-high px-3 py-1.5 text-xs font-medium text-acid">
+            {gemma4Loaded ? 'Открыть' : 'Настроить'}
+          </span>
+        </button>
       </section>
 
       {/* Diagnostics */}
@@ -525,6 +559,10 @@ export function ProfileScreen({
         </div>
       </section>
 
+      <div className="pb-2 text-center font-mono text-[11px] text-muted-foreground/70">
+        Прототипика v{APP_VERSION_NAME} (сборка {APP_VERSION_CODE})
+      </div>
+
       <GemmaSheet
         open={gemmaOpen}
         onClose={() => {
@@ -533,6 +571,19 @@ export function ProfileScreen({
         }}
         onReady={() => {
           setGemmaTick((v) => v + 1);
+        }}
+        hapticsEnabled={prefs.haptics}
+      />
+
+      <Gemma4Sheet
+        open={gemma4Open}
+        onClose={() => {
+          setGemma4Open(false);
+          setGemmaTick((v) => v + 1);
+        }}
+        onReady={() => {
+          setGemmaTick((v) => v + 1);
+          setGemma4Open(false);
         }}
         hapticsEnabled={prefs.haptics}
       />

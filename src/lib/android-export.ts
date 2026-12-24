@@ -1,3 +1,5 @@
+import { APP_VERSION_CODE, APP_VERSION_NAME } from './app-version';
+
 function downloadTextFile(filename: string, content: string, mime = 'application/json') {
   try {
     const blob = new Blob([content], { type: `${mime};charset=utf-8` });
@@ -43,8 +45,8 @@ export function downloadTwaManifest(): void {
     maskableIconUrl: `${origin}/pwa-maskable-512x512.png`,
     monochromeIconUrl: `${origin}/pwa-maskable-512x512.png`,
     splashScreenFadeOutDuration: 250,
-    appVersionName: '1.0.0',
-    appVersionCode: 1,
+    appVersionName: APP_VERSION_NAME,
+    appVersionCode: APP_VERSION_CODE,
     orientation: 'portrait-primary',
     webManifestUrl: `${origin}/manifest.webmanifest`,
     fallbackType: 'customtabs',
@@ -115,6 +117,7 @@ export function downloadAndroidBuildGuide(): void {
     '  и нажмите меню ⋮ -> «Установить приложение».',
     '',
     'Package ID: ru.prototypika.app',
+    `Версия: ${APP_VERSION_NAME} (versionCode: ${APP_VERSION_CODE})`,
     'Min Android SDK: 23 (Android 6.0+)',
   ].join('\n');
 
